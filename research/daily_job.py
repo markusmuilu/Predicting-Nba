@@ -2,18 +2,21 @@
 The daily job: predict today's NBA games with both models, record results, refresh the Finnish leagues, publish the
 portfolio's data.
 
-Runs twice a day (Task Scheduler), at 18:00 and 00:30 Finnish time. Each run:
+Runs every 15 minutes (Task Scheduler). Each run:
 1. Records the results of yesterday's and today's finished games (ESPN scoreboard).
-2. For today's games that have not started and have no prediction yet: fetches ESPN's injury list now, predicts with
-   the PyTorch player model (players listed Out removed from the roster), asks the deployed logistic regression on
-   Fly.io for the same games, and takes one odds call. Each game is predicted once, so the 18:00 run covers afternoon
-   games and the 00:30 run, about 1.5 hours before the evening tip-offs, covers the rest.
-3. Rebuilds the Finnish ratings and logs every upcoming Finnish game's prediction the first time it is seen.
-4. Writes nba-season.json and finland.json and pushes them to the `data` branch, which the portfolio reads.
+2. For games tipping off within the next LEAD_MIN minutes that have no prediction yet: fetches ESPN's injury list now,
+   predicts with the PyTorch player model (players listed Out removed from the roster), asks the deployed logistic
+   regression on Fly.io for the same games, and takes one odds call. With a 15-minute cadence every game is predicted
+   once, 60 to 75 minutes before tip-off. A game whose window was missed (PC asleep) is still predicted if it has not
+   started.
+3. With --finland (a separate task, twice a day): rebuilds the Finnish ratings and logs every upcoming Finnish game's
+   prediction the first time it is seen.
+4. Writes nba-season.json (and finland.json) and pushes them to the `data` branch, which the portfolio reads, only
+   when something changed.
 
 Everything is appended to data/live/ (git-ignored). Keys are read from .env and never printed.
 
-Run: python -m research.daily_job [--no-publish] [--no-finland]
+Run: python -m research.daily_job [--finland] [--no-publish]
 """
 
 import json
@@ -38,6 +41,7 @@ FLY = "https://predicting-nba.fly.dev/predict"
 ODDS = "https://api.the-odds-api.com/v4/sports/basketball_nba/odds"
 DASHBOARD = ROOT.parent / "visuals" / "nba-dashboard"          # the Finland pipeline lives there
 DATA_WORKTREE = ROOT.parent / "pnba-data"                      # checkout of the `data` branch
+LEAD_MIN = 75                                                  # predict a game when its tip-off is this close
 
 
 def log(msg):
@@ -132,8 +136,9 @@ def nba_step(now):
     res_path.write_text(json.dumps(results))
 
     # season type 2 is the regular season, 3 the playoffs; preseason (1) is skipped
+    tip = lambda g: datetime.fromisoformat(g["tip"].replace("Z", "+00:00"))
     due = [g for g in todays if g["state"] == "pre" and g["id"] not in done and g["season_type"] in (2, 3)
-           and datetime.fromisoformat(g["tip"].replace("Z", "+00:00")) > now]
+           and now < tip(g) <= now + timedelta(minutes=LEAD_MIN)]
     log(f"{len(todays)} games today, {len(due)} to predict, {len(results)} results recorded")
     if not due:
         return season
@@ -148,6 +153,7 @@ def nba_step(now):
         oh, oa = prices.get((norm_team(g["home_name"]), norm_team(g["away_name"])), (None, None))
         rows.append({"id": g["id"], "date": str(today), "tip": g["tip"], "home": g["home"], "away": g["away"],
                      "pm": m["p_home"], "ps": ps, "oh": oh, "oa": oa, "predicted_at": now.isoformat(timespec="seconds"),
+                     "minutes_before_tip": round((tip(g) - now).total_seconds() / 60),
                      "out_home": m["home_inputs"]["removed_out"], "out_away": m["away_inputs"]["removed_out"],
                      "roster_from": [m["home_inputs"]["roster_from"], m["away_inputs"]["roster_from"]]})
         log(f"{g['away']} at {g['home']}: player model {m['p_home']:.3f}, regression {ps}, price {oh}/{oa}")
@@ -206,18 +212,19 @@ def publish(files):
 
 
 def main():
+    args = set(sys.argv[1:])          # read before the export step, which replaces sys.argv
     now = datetime.now(timezone.utc)
     files = []
     season = nba_step(now)
     nba_json = LIVE / "nba-season.json"
     export_nba(season, nba_json)
     files.append(nba_json)
-    if "--no-finland" not in sys.argv:
+    if "--finland" in args:
         try:
             files.append(finland_step(now))
         except Exception as e:
             log(f"Finland failed: {e}")
-    if "--no-publish" not in sys.argv:
+    if "--no-publish" not in args:
         publish(files)
 
 

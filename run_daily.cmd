@@ -1,4 +1,4 @@
 @echo off
-rem Daily NBA and Finnish predictions for the portfolio. Scheduled at 18:00 and 00:30 Finnish time.
+rem NBA predictions (every 15 minutes) and Finnish ratings (with --finland). See research/daily_job.py.
 cd /d "%~dp0"
-".venv\Scripts\python.exe" -m research.daily_job >> "data\live\daily_job.log" 2>&1
+".venv\Scripts\python.exe" -m research.daily_job %* >> "data\live\daily_job.log" 2>&1
