@@ -1,0 +1,134 @@
+{
+ "trained": "2026-10-16T11:09:55",
+ "config": {
+  "embed_dim": 16,
+  "hidden": 32,
+  "dropout": 0.3,
+  "weight_decay": 0.0001,
+  "antisymmetric": true
+ },
+ "seeds": [
+  42,
+  43,
+  44,
+  45,
+  46
+ ],
+ "runs": [
+  {
+   "seed": 42,
+   "stop_log_loss": 0.5882,
+   "best_epoch": 13
+  },
+  {
+   "seed": 43,
+   "stop_log_loss": 0.5888,
+   "best_epoch": 10
+  },
+  {
+   "seed": 44,
+   "stop_log_loss": 0.591,
+   "best_epoch": 16
+  },
+  {
+   "seed": 45,
+   "stop_log_loss": 0.5895,
+   "best_epoch": 14
+  },
+  {
+   "seed": 46,
+   "stop_log_loss": 0.5946,
+   "best_epoch": 9
+  }
+ ],
+ "temperature": 0.9621231555938721,
+ "fit_seasons": [
+  "2020-21",
+  "2021-22",
+  "2022-23",
+  "2023-24",
+  "2024-25"
+ ],
+ "stop_season": "2025-26",
+ "player_features": [
+  "r10_MIN",
+  "r10_PTS",
+  "r10_REB",
+  "r10_AST",
+  "r10_STL",
+  "r10_BLK",
+  "r10_TOV",
+  "r10_PLUS_MINUS",
+  "sea_MIN",
+  "sea_PTS",
+  "sea_PLUS_MINUS",
+  "ts_pct",
+  "fg3_rate",
+  "ft_rate",
+  "usage_per36",
+  "pts_per36",
+  "reb_per36",
+  "ast_per36",
+  "pm_per36",
+  "log_games_before",
+  "season_games_before",
+  "days_since_last",
+  "no_history"
+ ],
+ "context_features": [
+  "rest_days",
+  "back_to_back",
+  "games_into_season"
+ ],
+ "mu": {
+  "r10_MIN": 22.496548907891604,
+  "r10_PTS": 10.522346715236477,
+  "r10_REB": 4.0938872278339575,
+  "r10_AST": 2.3571432328763007,
+  "r10_STL": 0.6966060663416885,
+  "r10_BLK": 0.4524231284599767,
+  "r10_TOV": 1.2274080834666796,
+  "r10_PLUS_MINUS": 0.0269520252580546,
+  "sea_MIN": 21.616239668473064,
+  "sea_PTS": 9.985793949047977,
+  "sea_PLUS_MINUS": 0.04341253887093226,
+  "ts_pct": 0.5602755996992732,
+  "fg3_rate": 0.3966322742978996,
+  "ft_rate": 0.24744716708692763,
+  "usage_per36": 15.621393187474505,
+  "pts_per36": 15.567596404994777,
+  "reb_per36": 6.572681883975789,
+  "ast_per36": 3.4471745948876644,
+  "pm_per36": -0.6689595832475257,
+  "log_games_before": 4.157593287390779,
+  "season_games_before": 28.598575782382703,
+  "days_since_last": 0.07129997665755983,
+  "no_history": 0.008728757557525965
+ },
+ "sd": {
+  "r10_MIN": 9.35373746876537,
+  "r10_PTS": 7.0247653058778505,
+  "r10_REB": 2.622463760389212,
+  "r10_AST": 2.0669508346619754,
+  "r10_STL": 0.4658442632418354,
+  "r10_BLK": 0.47743271078467103,
+  "r10_TOV": 0.908787771654561,
+  "r10_PLUS_MINUS": 4.557836287594493,
+  "sea_MIN": 9.54076857779506,
+  "sea_PTS": 6.876684874052069,
+  "sea_PLUS_MINUS": 3.8714193323548796,
+  "ts_pct": 0.1170424659046054,
+  "fg3_rate": 0.22489398444636444,
+  "ft_rate": 0.1853512572678256,
+  "usage_per36": 5.2433405638877515,
+  "pts_per36": 5.991564202977508,
+  "reb_per36": 3.3554845937599156,
+  "ast_per36": 2.2399821711343506,
+  "pm_per36": 9.582868860829151,
+  "log_games_before": 1.1239850390597204,
+  "season_games_before": 19.59032824151144,
+  "days_since_last": 0.15728086290977,
+  "no_history": 0.09301963067093162
+ },
+ "prior_minutes": 12.0
+}
