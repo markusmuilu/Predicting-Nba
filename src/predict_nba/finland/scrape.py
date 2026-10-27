@@ -50,14 +50,17 @@ def num(x):
 
 
 def rows_for(tp, season):
-    cats = tp.call("getCategories", season_id=season)["data"].get("categories", [])
+    # Finished seasons never change and stay in the on-disk cache; the running season is fetched again on every
+    # rebuild. Without this the daily rebuild on Fly re-read the first response it had saved, and the results stopped.
+    refresh = season == SEASONS[-1]
+    cats = tp.call("getCategories", season_id=season, refresh=refresh)["data"].get("categories", [])
     out = []
     for c in cats:
         w = wanted(c)
         if not w:
             continue
         league, region = w
-        matches = tp.call("getMatches", competition_id=c["competition_id"], category_id=c["category_id"])["data"].get("matches", [])
+        matches = tp.call("getMatches", refresh=refresh, competition_id=c["competition_id"], category_id=c["category_id"])["data"].get("matches", [])
         for m in matches:
             fs_a, fs_b = num(m.get("fs_A")), num(m.get("fs_B"))
             out.append({
