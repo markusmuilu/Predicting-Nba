@@ -12,12 +12,18 @@ Every 15 minutes:
            predicted if it has not started. The pre-game record is scored on the final prediction.
    Each round: the player model (players listed Out removed from the previous-game roster), the deployed regression
    for the same game in-process, and one odds call for the prices at that moment.
+   The regression reads pbpstats, which processes a finished game hours after ESPN has its box score. Before it
+   predicts, each team's stats file must contain the team's latest game (refetched if not). In the early round a
+   stale file means no regression number yet: later steps retry until pbpstats has the game, logged as
+   "early_ps". The final round predicts regardless and records ps_fresh. A regression call that raises is retried
+   SHADOW_TRIES times; if the final round still has none, the export falls back to the early number (psr "early").
 3. Writes portfolio/nba-season.json, served at /portfolio/nba-season.json: every prediction with its result and score,
    and the schedule of games not predicted yet (today and the next two days), so the page can show what is coming.
 
 A failure in one step is logged and the loop carries on; nothing here touches the regression's own daily job.
 """
 
+import io
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -43,21 +49,54 @@ def norm_team(name):
     return "".join(ch for ch in n if ch.isalnum())
 
 
-def shadow(home, away, predictor):
-    """The deployed regression's P(home win), computed the same way as the /predict endpoint."""
+SHADOW_TRIES = 3
+SHADOW_WAIT_S = 60
+
+
+def stats_through(collector, team):
+    """Date of the last game in the regression's stored team file (predict/<TEAM>.csv), or '' if none."""
+    raw = collector.s3.download(f"predict/{team}.csv")
+    if not raw:
+        return ""
+    dates = pd.read_csv(io.BytesIO(raw), usecols=["Date"])["Date"].dropna()
+    return str(dates.max())[:10] if len(dates) else ""
+
+
+def shadow(home, away, predictor, need=None, require_fresh=False):
+    """The deployed regression's P(home win), computed the same way as the /predict endpoint, as (p, fresh).
+
+    need: {team: 'YYYY-MM-DD'}, each team's latest finished game, which its stats file must contain. A file without
+    it is refetched past the cache; fresh is False if pbpstats still lacks the game. With require_fresh a stale
+    team returns (None, False) without predicting. A call that raises is retried; (None, None) if all tries fail.
+    """
     from predict_nba.pipeline.data_cleaner import DataCleaner
     from predict_nba.pipeline.data_collector import DataCollector
-    try:
-        collector = DataCollector()
-        collector.get_current_season(home)
-        collector.get_current_season(away)
-        DataCleaner().clean_prediction_data(home, away)
-        r = predictor.predict_matchup_with_bundle(home, away)
-        c = float(r["confidence"]) / 100
-        return round(c if str(r["winner"]) == home else 1 - c, 4)
-    except Exception:
-        logger.error(f"shadow {home}-{away} failed: {traceback.format_exc(limit=2)}")
-        return None
+    need = need or {}
+    for attempt in range(1, SHADOW_TRIES + 1):
+        try:
+            collector = DataCollector()
+            fresh = True
+            for team in (home, away):
+                want = need.get(team)
+                if want and stats_through(collector, team) < want:
+                    collector.get_current_season(team, force=True)
+                    if stats_through(collector, team) < want:
+                        fresh = False
+                else:
+                    collector.get_current_season(team)
+            if not fresh:
+                logger.info(f"shadow {home}-{away}: pbpstats lacks a latest game {need}")
+                if require_fresh:
+                    return None, False
+            DataCleaner().clean_prediction_data(home, away)
+            r = predictor.predict_matchup_with_bundle(home, away)
+            c = float(r["confidence"]) / 100
+            return round(c if str(r["winner"]) == home else 1 - c, 4), fresh
+        except Exception:
+            logger.error(f"shadow {home}-{away} failed (try {attempt}/{SHADOW_TRIES}): {traceback.format_exc(limit=2)}")
+            if attempt < SHADOW_TRIES:
+                time.sleep(SHADOW_WAIT_S)
+    return None, None
 
 
 def odds():
@@ -128,7 +167,18 @@ class PlayerRunner:
                             return False
             return True
 
+        def latest(g):
+            """Each team's last finished game before this one, as the date the regression's stats must reach."""
+            need = {}
+            for team in (g["home"], g["away"]):
+                prev = [o for o in window if team in (o["home"], o["away"]) and tip(o) < tip(g) and o["state"] == "post"]
+                if prev:
+                    need[team] = str(max(prev, key=tip)["day"])
+            return need
+
         upcoming = [g for g in window if g["state"] == "pre" and now < tip(g)]
+        for g in upcoming:
+            g["need"] = latest(g)
         final_due = [g for g in upcoming if g["id"] not in done_final and tip(g) <= now + timedelta(minutes=LEAD_MIN)]
         early_due = [g for g in upcoming if g["id"] not in done_final and g["id"] not in done_early
                      and tip(g) > now + timedelta(minutes=LEAD_MIN) and ready(g)]
@@ -138,6 +188,21 @@ class PlayerRunner:
                     history = self.store.history()
                 self.predict(due, season, now, history, pred_key, rnd)
         done_final |= {g["id"] for g in final_due}
+
+        # Early rounds whose regression waited for pbpstats (or failed): retry until the final round takes over.
+        waiting = ({p["id"] for p in logged if p.get("round") == "early" and p.get("ps") is None}
+                   - {p["id"] for p in logged if p.get("round") == "early_ps"})
+        patches = []
+        for g in upcoming:
+            if g["id"] in waiting and g["id"] not in done_final and tip(g) > now + timedelta(minutes=LEAD_MIN):
+                ps, _ = shadow(g["home"], g["away"], self.regression(), g["need"], require_fresh=True)
+                if ps is not None:
+                    patches.append({"id": g["id"], "round": "early_ps", "ps": ps,
+                                    "predicted_at": now.isoformat(timespec="seconds")})
+                    logger.info(f"regression (early, after pbpstats caught up): {g['away']} at {g['home']} -> {ps}")
+        if patches:
+            self.store.append_jsonl(pred_key, patches)
+
         done_any = done_final | done_early | {g["id"] for g in early_due}
         schedule = [{"d": str(g["day"]), "t": g["tip"], "h": g["home"], "a": g["away"]}
                     for g in upcoming if g["day"] >= today and g["id"] not in done_any]
@@ -165,9 +230,9 @@ class PlayerRunner:
         records = []
         for g, ph, (ih, ia) in zip(due, p, infos):
             oh, oa = prices.get((norm_team(g["home_name"]), norm_team(g["away_name"])), (None, None))
-            ps = shadow(g["home"], g["away"], self.regression())
+            ps, fresh = shadow(g["home"], g["away"], self.regression(), g.get("need"), require_fresh=rnd == "early")
             records.append({"id": g["id"], "round": rnd, "date": str(g["day"]), "tip": g["tip"], "home": g["home"], "away": g["away"],
-                            "pm": round(float(ph), 4), "ps": ps, "oh": oh, "oa": oa,
+                            "pm": round(float(ph), 4), "ps": ps, "ps_fresh": fresh, "oh": oh, "oa": oa,
                             "predicted_at": now.isoformat(timespec="seconds"),
                             "minutes_before_tip": round((datetime.fromisoformat(g["tip"].replace("Z", "+00:00")) - now).total_seconds() / 60),
                             "out_home": ih["removed_out"], "out_away": ia["removed_out"],
@@ -186,16 +251,29 @@ class PlayerRunner:
             by_id.setdefault(p["id"], {})[p.get("round", "final")] = p
         games = []
         for gid, rounds in by_id.items():
+            if "final" not in rounds and "early" not in rounds:
+                continue
             p = rounds.get("final") or rounds["early"]
             e = rounds.get("early")
+            e_ps = e["ps"] if e else None
+            if e_ps is None and "early_ps" in rounds:
+                e_ps = rounds["early_ps"]["ps"]
+            ps, psr = p["ps"], None
+            if p is e:
+                ps = e_ps
+            elif ps is None and e_ps is not None:
+                ps, psr = e_ps, "early"      # final-round regression failed: the early number stands in, labelled
             r = results.get(gid)
-            games.append({"d": p["date"], "t": p["tip"], "h": p["home"], "a": p["away"], "hw": r["hw"] if r else None,
-                          "hs": r["home_pts"] if r else None, "as": r["away_pts"] if r else None,
-                          "r": "final" if "final" in rounds else "early",
-                          "pm": p["pm"], "ps": p["ps"], "oh": p["oh"], "oa": p["oa"],
-                          "pa": p["predicted_at"], "xo": [p.get("out_home", []), p.get("out_away", [])],
-                          "early": {"pm": e["pm"], "ps": e["ps"], "oh": e["oh"], "oa": e["oa"], "pa": e["predicted_at"]}
-                          if e and "final" in rounds else None})
+            game = {"d": p["date"], "t": p["tip"], "h": p["home"], "a": p["away"], "hw": r["hw"] if r else None,
+                    "hs": r["home_pts"] if r else None, "as": r["away_pts"] if r else None,
+                    "r": "final" if "final" in rounds else "early",
+                    "pm": p["pm"], "ps": ps, "oh": p["oh"], "oa": p["oa"],
+                    "pa": p["predicted_at"], "xo": [p.get("out_home", []), p.get("out_away", [])],
+                    "early": {"pm": e["pm"], "ps": e_ps, "oh": e["oh"], "oa": e["oa"], "pa": e["predicted_at"]}
+                    if e and "final" in rounds else None}
+            if psr:
+                game["psr"] = psr
+            games.append(game)
         # Games the loop failed to predict (out of memory on 21 Oct 2026), reconstructed afterwards from the history
         # before that day: published as backtests, never counted in the pre-game record.
         for p in self.store.get_json(f"player_live/reconstructed_{season}.json", []):

@@ -154,11 +154,12 @@ class DataCollector:
             CustomException(f"collect_training_data failed: {e}", sys)
             return None
 
-    def get_current_season(self, team_abbrev, season=None, upload=True):
+    def get_current_season(self, team_abbrev, season=None, upload=True, force=False):
         """
         Fetch logs for a single team for the current season.
         Uploads results to:
             predict/<TEAM>.csv
+        force skips the 6-hour cache (the cached file may predate the team's latest game).
         """
         try:
             season = season or current_season()      # was hardcoded to "2025-26", which would serve last season's data in 2026-27
@@ -176,7 +177,7 @@ class DataCollector:
             key = f"predict/{team_name}.csv"
 
             # 6-hour cache: skip PBPStats if the file was uploaded recently
-            if upload:
+            if upload and not force:
                 try:
                     head = self.s3.s3.head_object(Bucket=self.s3.bucket, Key=key)
                     age = (datetime.now(timezone.utc) - head["LastModified"]).total_seconds()
