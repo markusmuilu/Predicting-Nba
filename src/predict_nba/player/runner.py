@@ -99,6 +99,16 @@ def shadow(home, away, predictor, need=None, require_fresh=False):
     return None, None
 
 
+# Closing moneylines added afterwards for final predictions whose odds call returned no Pinnacle price. Not Pinnacle:
+# DraftKings' closing line as ESPN's game summary shows it (decimal, home / away), read on 3 Dec 2026. The export
+# marks these games with "ob" so the page can say where the price came from. Key: (US date, away, home).
+ODDS_BACKFILL = {
+    ("2026-11-18", "ATL", "OKC"): (1.3788, 3.17, "DraftKings"),    # OKC -264, ATL +217
+    ("2026-11-18", "GSW", "DAL"): (1.5076, 2.64, "DraftKings"),    # DAL -197, GSW +164
+    ("2026-11-18", "DET", "NOP"): (2.60, 1.5236, "DraftKings"),    # NOP +160, DET -191
+}
+
+
 def odds():
     from predict_nba.utils.oddsfetcher import OddsFetcher
     try:
@@ -273,6 +283,9 @@ class PlayerRunner:
                     if e and "final" in rounds else None}
             if psr:
                 game["psr"] = psr
+            fill = ODDS_BACKFILL.get((game["d"], game["a"], game["h"]))
+            if fill and game["r"] == "final" and game["oh"] is None and game["oa"] is None:
+                game["oh"], game["oa"], game["ob"] = fill
             games.append(game)
         # Games the loop failed to predict (out of memory on 21 Oct 2026), reconstructed afterwards from the history
         # before that day: published as backtests, never counted in the pre-game record.
