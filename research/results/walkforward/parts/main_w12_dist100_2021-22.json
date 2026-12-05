@@ -1,0 +1,53 @@
+{
+ "model": "main_w12_dist100",
+ "test": "2021-22",
+ "val_season": "2020-21",
+ "train_seasons": [
+  2012,
+  2013,
+  2014,
+  2015,
+  2016,
+  2017,
+  2018,
+  2019
+ ],
+ "n_train": 9667,
+ "cfg": {
+  "embed_dim": 16,
+  "hidden": 32,
+  "dropout": 0.3,
+  "weight_decay": 0.0001,
+  "antisymmetric": true
+ },
+ "prior_minutes": 10.0,
+ "temperature": 1.1020731925964355,
+ "seeds": [
+  {
+   "seed": 42,
+   "val_log_loss": 0.6378682255744934,
+   "best_epoch": 19
+  },
+  {
+   "seed": 43,
+   "val_log_loss": 0.635813295841217,
+   "best_epoch": 2
+  },
+  {
+   "seed": 44,
+   "val_log_loss": 0.6356268525123596,
+   "best_epoch": 4
+  },
+  {
+   "seed": 45,
+   "val_log_loss": 0.6350396275520325,
+   "best_epoch": 4
+  },
+  {
+   "seed": 46,
+   "val_log_loss": 0.6357411742210388,
+   "best_epoch": 66
+  }
+ ],
+ "seconds": 126
+}

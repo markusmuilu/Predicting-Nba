@@ -1,0 +1,50 @@
+{
+ "model": "both_w12_pr_wide",
+ "test": "2025-26",
+ "val_season": "2024-25",
+ "cfg": {
+  "encoder": "both",
+  "window": 12,
+  "pr": true,
+  "wide": true,
+  "gru_hidden": 64,
+  "embed": 32,
+  "dropout": 0.2,
+  "wd": 0.01
+ },
+ "n_train": 14438,
+ "temperature": 0.9621737599372864,
+ "seeds": [
+  {
+   "seed": 42,
+   "val_log_loss": 0.5895946025848389,
+   "best_epoch": 10,
+   "seconds": 7
+  },
+  {
+   "seed": 43,
+   "val_log_loss": 0.5946977734565735,
+   "best_epoch": 6,
+   "seconds": 14
+  },
+  {
+   "seed": 44,
+   "val_log_loss": 0.5933969616889954,
+   "best_epoch": 7,
+   "seconds": 20
+  },
+  {
+   "seed": 45,
+   "val_log_loss": 0.5931947827339172,
+   "best_epoch": 8,
+   "seconds": 27
+  },
+  {
+   "seed": 46,
+   "val_log_loss": 0.5906449556350708,
+   "best_epoch": 4,
+   "seconds": 33
+  }
+ ],
+ "seconds": 33
+}

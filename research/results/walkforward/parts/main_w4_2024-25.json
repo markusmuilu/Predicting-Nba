@@ -1,0 +1,49 @@
+{
+ "model": "main_w4",
+ "test": "2024-25",
+ "val_season": "2023-24",
+ "train_seasons": [
+  2019,
+  2020,
+  2021,
+  2022
+ ],
+ "n_train": 4599,
+ "cfg": {
+  "embed_dim": 16,
+  "hidden": 32,
+  "dropout": 0.3,
+  "weight_decay": 0.0001,
+  "antisymmetric": true
+ },
+ "prior_minutes": 5.0,
+ "temperature": 0.8978258967399597,
+ "seeds": [
+  {
+   "seed": 42,
+   "val_log_loss": 0.6090289354324341,
+   "best_epoch": 8
+  },
+  {
+   "seed": 43,
+   "val_log_loss": 0.6110430955886841,
+   "best_epoch": 6
+  },
+  {
+   "seed": 44,
+   "val_log_loss": 0.6098181009292603,
+   "best_epoch": 5
+  },
+  {
+   "seed": 45,
+   "val_log_loss": 0.6082322001457214,
+   "best_epoch": 6
+  },
+  {
+   "seed": 46,
+   "val_log_loss": 0.6085914969444275,
+   "best_epoch": 6
+  }
+ ],
+ "seconds": 32
+}
