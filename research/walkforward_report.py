@@ -58,14 +58,27 @@ def boot_ci(diff, dates, rng):
 
 
 def market_table():
+    """
+    Market home-win probability per game, de-vigged. Historical closing moneylines (data/raw/odds_hist, SBR and a
+    public SBR-scraped sqlite, fetched 06 Dec; rows with overround above 1.10 dropped as bad) first; for games they
+    lack, the production pipeline's own prices (Pinnacle, about 75 minutes before tip, 2025-26 from January).
+    """
+    frames = []
+    hist = RAW_DIR / "odds_hist" / "odds_hist_clean.csv"
+    if hist.exists():
+        h = pd.read_csv(hist)
+        h = h[(h.in_gamelog_regular_season == 1) & h.home_ml_close.notna() & h.away_ml_close.notna()]
+        h = h[(1 / h.home_ml_close + 1 / h.away_ml_close) <= 1.10]
+        frames.append(h.assign(p_market=devig(h.home_ml_close, h.away_ml_close), market_src="close")[["date", "home", "away", "p_market", "market_src"]])
     path = RAW_DIR / "history_prediction_history.json"
-    if not path.exists():
+    if path.exists():
+        h = pd.DataFrame(json.loads(path.read_text())).rename(columns={"team": "home", "opponent": "away"})
+        h = h[h.home_odds.notna() & h.away_odds.notna()]
+        h["p_market"] = devig(h.home_odds.astype(float), h.away_odds.astype(float))
+        frames.append(h.assign(market_src="live_T75")[["date", "home", "away", "p_market", "market_src"]])
+    if not frames:
         return None
-    h = pd.DataFrame(json.loads(path.read_text()))
-    h = h.rename(columns={"team": "home", "opponent": "away"})
-    h = h[h.home_odds.notna() & h.away_odds.notna()].drop_duplicates(["date", "home", "away"])
-    h["p_market"] = devig(h.home_odds.astype(float), h.away_odds.astype(float))
-    return h[["date", "home", "away", "p_market"]]
+    return pd.concat(frames).drop_duplicates(["date", "home", "away"], keep="first")
 
 
 def main():
@@ -100,9 +113,22 @@ def main():
     if mk is not None:
         j = complete.reset_index().merge(mk, on=["date", "home", "away"], how="inner")
         if len(j):
-            lm = ll(j.home_win.to_numpy(), j.p_market.to_numpy())
-            res["market"] = {"n": int(len(j)), "seasons": sorted(j.season.unique()), "market_log_loss": float(lm.mean()),
-                             **{m: float(ll(j.home_win.to_numpy(), j[m].to_numpy()).mean() - lm.mean()) for m in models}}
+            yj = j.home_win.to_numpy()
+            lm = ll(yj, j.p_market.to_numpy())
+            mon = pd.to_datetime(j.date).dt.month
+            groups = {"all": np.ones(len(j), bool), "Oct-Nov": mon.isin([10, 11]).to_numpy(), "Dec-Apr": mon.isin([12, 1, 2, 3, 4]).to_numpy()}
+            groups.update({s_: (j.season == s_).to_numpy() for s_ in sorted(j.season.unique())})
+            res["market"] = {"n": int(len(j)), "sources": j.market_src.value_counts().to_dict(), "seasons": sorted(j.season.unique()),
+                             "market_log_loss": float(lm.mean()), "groups": {}}
+            for gname, gm in groups.items():
+                row = {"n": int(gm.sum()), "market": float(lm[gm].mean())}
+                for m in models:
+                    gap = ll(yj, j[m].to_numpy())[gm] - lm[gm]
+                    row[m] = float(gap.mean())
+                    row[m + "_se"] = float(gap.std(ddof=1) / np.sqrt(gm.sum()))
+                res["market"]["groups"][gname] = row
+                for m in models:
+                    res["market"][m] = res["market"]["groups"]["all"][m]
     res["comparisons"] = comparisons(complete, L, models, rng)
     md = to_markdown(res, models) + comparisons_md(res["comparisons"])
     (OUT / "summary.json").write_text(json.dumps(res, indent=1))
@@ -174,9 +200,10 @@ def to_markdown(res, models):
         out.append(f"| {k} | {r['n']} | " + " | ".join(f"{r[m]:.4f}" for m in models) + " |")
     mk = res["market"]
     if mk:
-        out += ["", f"Market gap on priced games ({mk['n']} games, {', '.join(mk['seasons'])}; Pinnacle de-vigged, log loss {mk['market_log_loss']:.4f}); "
-                "model minus market, positive = worse than the market:", ""]
-        out.append(" | ".join(f"{m} {mk[m]:+.4f}" for m in models))
+        out += ["", f"Gap to the market (model log loss minus market, positive = worse than the market), {mk['n']} games, sources {mk['sources']}:", "",
+                "| group | n | market | " + " | ".join(models) + " |", "|---|---|---|" + "---|" * len(models)]
+        for gname, r in mk["groups"].items():
+            out.append(f"| {gname} | {r['n']} | {r['market']:.4f} | " + " | ".join(f"{r[m]:+.4f} ({r[m + '_se']:.4f})" for m in models) + " |")
     return "\n".join(out) + "\n"
 
 
