@@ -232,11 +232,11 @@ def train_one(D, cfg, seed):
             opt.zero_grad()
             if target == "win":
                 logit = model(*batch(D, part, wide_on, trend, pr_on))
-                per_game = nn.functional.binary_cross_entropy_with_logits(logit, D.y[part], reduction="none")
+                per_game = nn.functional.binary_cross_entropy_with_logits(logit, getattr(D, "y_train", D.y)[part], reduction="none")
             else:
                 logit, margin, total = model(*batch(D, part, wide_on, trend, pr_on), full=True)
                 per_game = (margin - D.ms[part]) ** 2 if target == "margin" else \
-                    nn.functional.binary_cross_entropy_with_logits(logit, D.y[part], reduction="none") + lam_m * (margin - D.ms[part]) ** 2
+                    nn.functional.binary_cross_entropy_with_logits(logit, getattr(D, "y_train", D.y)[part], reduction="none") + lam_m * (margin - D.ms[part]) ** 2
                 if target == "wmt":
                     per_game = per_game + lam_t * (total - D.tz[part]) ** 2
             loss = (per_game * weights[part]).sum() / weights[part].sum()

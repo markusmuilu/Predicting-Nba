@@ -54,7 +54,12 @@ DL_CFG = {
     "both_w12_pr_wide": {"encoder": "both", "window": 12, "pr": True, "wide": True, "gru_hidden": 64, "embed": 32,
                          "dropout": 0.2, "wd": 0.01},
 }
-MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w12"]
+MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w12", "main_w12_dist50", "main_w12_dist100",
+          "both_w12_pr_wide_dist50", "hf_w12_pr_wide_dist50"]
+# Distillation experiment (his OK 06 Dec, research only, never in the live model, which follows Decisions: odds are
+# compared against, never fed in): training target = a * de-vigged closing probability + (1 - a) * result, for training
+# games with a closing line; games without one keep the result. Early stopping, temperature and every score use results.
+DISTILL = {"main_w12_dist50": 0.5, "main_w12_dist100": 1.0, "both_w12_pr_wide_dist50": 0.5, "hf_w12_pr_wide_dist50": 0.5}
 KEEP_COLS = ["game_id", "date", "season", "home", "away", "home_win"]
 
 
@@ -114,11 +119,24 @@ def prev_season_inv(val_season):
     return f"{a}-{str(a + 1)[2:]}"
 
 
-def run_main(window, folds, seeds):
+def closing_prob(games):
+    """De-vigged historical closing probability per row of games, NaN where there is none."""
+    from research.walkforward_report import market_table
+    mk = market_table()
+    mk = mk[mk.market_src == "close"]
+    return games[["date", "home", "away"]].merge(mk, on=["date", "home", "away"], how="left")["p_market"].to_numpy()
+
+
+def run_main(window, folds, seeds, name=None, distill=None):
     from research.train import fit_temperature, train_one
     device = torch.device("cpu")
     D = MainData()
-    name = f"main_w{window}"
+    name = name or f"main_w{window}"
+    y_train_target = D.d["y"]
+    if distill is not None:
+        pc = closing_prob(D.games)
+        y_train_target = np.where(np.isnan(pc), D.d["y"], distill * pc + (1 - distill) * D.d["y"]).astype(np.float32)
+        print(f"{name}: closing line on {np.isfinite(pc).mean():.1%} of games", flush=True)
     for test in folds:
         if (PARTS / f"{name}_{test}.csv").exists():
             print(f"{name} {test}: part exists, skipped", flush=True)
@@ -128,6 +146,7 @@ def run_main(window, folds, seeds):
         X, W, m, prior = D.fold(val_season, window)
         T = lambda mask: [torch.tensor(a[mask], device=device) for a in (X, W, D.d["CTX"], D.d["y"])]
         train, val = T(m["train"]), T(m["val"])
+        train[3] = torch.tensor(y_train_target[m["train"]], device=device)
         models, runs = [], []
         for s in seeds:
             model, ll, ep = train_one(MAIN_CFG, s, train, val, X.shape[-1], D.d["CTX"].shape[-1], device)
@@ -149,9 +168,9 @@ def run_main(window, folds, seeds):
 
 # ── dl_train models ──────────────────────────────────────────────────────────────────────────────
 
-def run_dl(name, folds, seeds):
-    from research.dl_train import Data, fit_temperature, predict, train_one
-    cfg = DL_CFG[name]
+def run_dl(name, folds, seeds, distill=None):
+    from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
+    cfg = DL_CFG[name.replace("_dist50", "")]
     D = None
     for test in folds:
         if (PARTS / f"{name}_{test}.csv").exists():
@@ -161,6 +180,10 @@ def run_dl(name, folds, seeds):
         val_season = prev_season(test)
         if D is None:
             D = Data("previous", val_season, test)
+            if distill is not None:     # soft training target; validation, temperature and scores keep D.y
+                pc = closing_prob(D.games)
+                y = D.y.cpu().numpy()
+                D.y_train = torch.tensor(np.where(np.isnan(pc), y, distill * pc + (1 - distill) * y).astype(np.float32)).to(DEVICE)
         else:
             D.set_fold(val_season, test)
         models, runs = [], []
@@ -179,6 +202,7 @@ def run_dl(name, folds, seeds):
         info = {"model": name, "test": test, "val_season": val_season, "cfg": cfg,
                 "n_train": int(D.train_mask(cfg["window"]).sum()), "temperature": temp, "seeds": runs,
                 "seconds": round(time.time() - t0)}
+        logits = logits.cpu()
         write_part(name, test, games, split, torch.sigmoid(logits / temp).numpy(), torch.sigmoid(logits).numpy(), info)
 
 
@@ -240,7 +264,11 @@ def main():
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     folds, seeds = a.folds.split(","), [int(s) for s in a.seeds.split(",")]
-    if a.model.startswith("main_w"):
+    if a.model in DISTILL and a.model.startswith("main"):
+        run_main(12, folds, seeds, name=a.model, distill=DISTILL[a.model])
+    elif a.model in DISTILL:
+        run_dl(a.model, folds, seeds, distill=DISTILL[a.model])
+    elif a.model.startswith("main_w"):
         run_main(int(a.model[6:]), folds, seeds)
     elif a.model.startswith("logreg_w"):
         run_logreg(int(a.model[8:]), folds)
