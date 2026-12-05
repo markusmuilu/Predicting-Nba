@@ -185,7 +185,7 @@ def run_dl(name, folds, seeds):
 # ── 7-scalar logistic regression ─────────────────────────────────────────────────────────────────
 
 SCALARS = ["elo_diff", "p1_prev", "p3_prev", "rest_h", "b2b_h", "rest_a", "b2b_a"]
-C_GRID = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+C_GRID = [0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0]   # widened 06 Dec: the first run hit both edges
 
 
 def scalar_table():

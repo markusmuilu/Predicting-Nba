@@ -103,9 +103,54 @@ def main():
             lm = ll(j.home_win.to_numpy(), j.p_market.to_numpy())
             res["market"] = {"n": int(len(j)), "seasons": sorted(j.season.unique()), "market_log_loss": float(lm.mean()),
                              **{m: float(ll(j.home_win.to_numpy(), j[m].to_numpy()).mean() - lm.mean()) for m in models}}
+    res["comparisons"] = comparisons(complete, L, models, rng)
+    md = to_markdown(res, models) + comparisons_md(res["comparisons"])
     (OUT / "summary.json").write_text(json.dumps(res, indent=1))
-    (OUT / "summary.md").write_text(to_markdown(res, models))
-    print(to_markdown(res, models))
+    (OUT / "summary.md").write_text(md)
+    print(md)
+
+
+# Added 06 Dec before the GRU results were in, after review: the pooled rule can pass on Oct-Nov alone, and the
+# live model is a weak baseline. Every model is compared with every stronger baseline, for all months, Oct-Nov and
+# Dec-Apr separately. For the dl_train models the configuration was selected on 2024-25, so their season count is
+# also given without 2024-25 (rule then needs 3 of 4).
+BASELINES = ["main_w4", "main_w12", "logreg_w12"]
+DL_SELECTED = {"hf_w12_pr_wide", "both_w12_pr_wide"}
+
+
+def comparisons(complete, L, models, rng):
+    month = pd.to_datetime(complete.date).dt.month.to_numpy()
+    periods = {"all": np.ones(len(complete), bool), "Oct-Nov": np.isin(month, [10, 11]), "Dec-Apr": np.isin(month, [12, 1, 2, 3, 4])}
+    out = []
+    for base in [b for b in BASELINES if b in models]:
+        for m in models:
+            if m == base:
+                continue
+            for pname, pm in periods.items():
+                d = (L[base] - L[m])[pm]
+                ss = complete.season.to_numpy()[pm]
+                seasons = sorted(set(ss))
+                per = {x: float(d[ss == x].mean()) for x in seasons}
+                lo, hi = boot_ci(d, complete.date.to_numpy()[pm], rng)
+                pos = sum(v > 0 for v in per.values())
+                clean = {x: v for x, v in per.items() if not (m in DL_SELECTED and x == "2024-25")}
+                pos_c = sum(v > 0 for v in clean.values())
+                need = 4 if len(clean) == 5 else 3
+                out.append({"model": m, "baseline": base, "period": pname, "n": int(pm.sum()), "gain": float(d.mean()),
+                            "ci95": [lo, hi], "by_season": per, "seasons_positive": pos,
+                            "seasons_positive_clean": f"{pos_c}/{len(clean)}",
+                            "passes_rule": bool(lo > 0 and pos_c >= need and len(seasons) == 5)})
+    return out
+
+
+def comparisons_md(rows):
+    out = ["", "Every model against every baseline, by period (gain = baseline minus model, positive = model better; "
+           "seasons counted without 2024-25 for the dl_train models):", "",
+           "| model | baseline | period | n | gain | interval | seasons > 0 | passes |", "|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        out.append(f"| {r['model']} | {r['baseline']} | {r['period']} | {r['n']} | {r['gain']:+.4f} | "
+                   f"{r['ci95'][0]:+.4f} to {r['ci95'][1]:+.4f} | {r['seasons_positive_clean']} | {'yes' if r['passes_rule'] else 'no'} |")
+    return "\n".join(out) + "\n"
 
 
 def to_markdown(res, models):
