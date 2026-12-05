@@ -56,7 +56,10 @@ DL_CFG = {
 }
 MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w12", "main_w12_dist50", "main_w12_dist100",
           "both_w12_pr_wide_dist50", "hf_w12_pr_wide_dist50", "hf_w12_pr_wide_avail", "both_w12_pr_wide_avail", "logreg_w12_avail",
-          "hf_w12_pr_wide_avail2", "both_w12_pr_wide_avail2", "logreg_w12_avail2"]
+          "hf_w12_pr_wide_avail2", "both_w12_pr_wide_avail2", "logreg_w12_avail2",
+          "hf_w12_pr_wide_outonly", "both_w12_pr_wide_outonly"]
+# outonly: what the live model already does (drop players listed Out before predicting), as the fair baseline for
+# availability: listed players with P(plays) < 0.5 get zero expected minutes, nothing else changes.
 # avail2 (added after the logreg screen in research/avail_variants.py): also minutes lost and players out
 # (home minus away, 0 without a report) as two more game-level inputs (wide layer / logreg columns).
 # Availability experiment (brief item 2): official injury report at T-60 (2018-19 on, research/availability.py). For games
@@ -192,8 +195,10 @@ def availability_tables(games):
     return a1, a3, pplay, lost, nout
 
 
-def apply_availability(D, extra=False):
+def apply_availability(D, extra=False, outonly=False):
     a1, a3, pplay, lost, nout = availability_tables(D.games)
+    if outonly:
+        pplay = {k: (0.0 if v < 0.5 else 1.0) for k, v in pplay.items()}
     pidx = np.load(PROCESSED_DIR / f"dl_{D.mode}_pidx.npy")
     exp = D.exp.cpu().numpy()
     n = 0
@@ -203,6 +208,9 @@ def apply_availability(D, extra=False):
             exp[g, side, hit] = np.maximum(exp[g, side, hit] * pp, 1e-3)
             n += 1
     D.exp = torch.tensor(exp).to(D.exp.device)
+    if outonly:
+        print(f"availability (Out only): {n} listed roster slots set", flush=True)
+        return
     w = D.wide_all.cpu().numpy()
     ok = np.isfinite(a1) & np.isfinite(a3)
     w[ok, 1], w[ok, 2] = a1[ok] / 100.0, a3[ok] / 5.0
@@ -212,9 +220,9 @@ def apply_availability(D, extra=False):
     print(f"availability: {n} listed roster slots scaled, rating scalars replaced on {ok.sum()} games", flush=True)
 
 
-def run_dl(name, folds, seeds, distill=None, avail=False, extra=False):
+def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=False):
     from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
-    cfg = DL_CFG[name.replace("_dist50", "").replace("_avail2", "").replace("_avail", "")]
+    cfg = DL_CFG[name.replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
     D = None
     for test in folds:
         if (PARTS / f"{name}_{test}.csv").exists():
@@ -224,8 +232,8 @@ def run_dl(name, folds, seeds, distill=None, avail=False, extra=False):
         val_season = prev_season(test)
         if D is None:
             D = Data("previous", val_season, test)
-            if avail:
-                apply_availability(D, extra)
+            if avail or outonly:
+                apply_availability(D, extra, outonly)
             if distill is not None:     # soft training target; validation, temperature and scores keep D.y
                 pc = closing_prob(D.games)
                 y = D.y.cpu().numpy()
@@ -324,6 +332,8 @@ def main():
         run_dl(a.model, folds, seeds, distill=DISTILL[a.model])
     elif a.model in ("logreg_w12_avail", "logreg_w12_avail2"):
         run_logreg(12, folds, avail=True, extra=a.model.endswith("2"))
+    elif a.model.endswith("_outonly"):
+        run_dl(a.model, folds, seeds, outonly=True)
     elif a.model.endswith("_avail") or a.model.endswith("_avail2"):
         run_dl(a.model, folds, seeds, avail=True, extra=a.model.endswith("2"))
     elif a.model.startswith("main_w"):
