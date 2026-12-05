@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import time
+from urllib.parse import urljoin
 
 import requests
 
@@ -40,9 +41,10 @@ class TorneoPal:
             # Look through every script the page loads: the bundle layout changes when the site is rebuilt
             # (October 2026 it moved from /js/chunk-vendors.*.js to /assets/index-*.js).
             index = self.session.get(BASE + "/", headers=UA, timeout=30).text
-            scripts = re.findall(r'(?:src|href)="(/[^"]+\.js)"', index)
+            # December 2026 the scripts moved to absolute CDN URLs (cdn.torneopal.net), so match any .js URL.
+            scripts = re.findall(r'(?:src|href)="([^"]+\.js)"', index)
             for path in sorted(scripts, key=lambda p: ("index" not in p and "vendor" not in p, p)):
-                code = self.session.get(BASE + path, headers=UA, timeout=90).text
+                code = self.session.get(urljoin(BASE + "/", path), headers=UA, timeout=90).text
                 m = re.search(r'json/([a-z0-9]{12,})', code)
                 if m:
                     self._key = m.group(1)
