@@ -55,7 +55,10 @@ DL_CFG = {
                          "dropout": 0.2, "wd": 0.01},
 }
 MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w12", "main_w12_dist50", "main_w12_dist100",
-          "both_w12_pr_wide_dist50", "hf_w12_pr_wide_dist50", "hf_w12_pr_wide_avail", "both_w12_pr_wide_avail", "logreg_w12_avail"]
+          "both_w12_pr_wide_dist50", "hf_w12_pr_wide_dist50", "hf_w12_pr_wide_avail", "both_w12_pr_wide_avail", "logreg_w12_avail",
+          "hf_w12_pr_wide_avail2", "both_w12_pr_wide_avail2", "logreg_w12_avail2"]
+# avail2 (added after the logreg screen in research/avail_variants.py): also minutes lost and players out
+# (home minus away, 0 without a report) as two more game-level inputs (wide layer / logreg columns).
 # Availability experiment (brief item 2): official injury report at T-60 (2018-19 on, research/availability.py). For games
 # with a report, (1) each listed player's expected minutes in the roster slots are multiplied by his P(plays), and (2) the
 # two player-rating scalars are replaced by the availability-adjusted ones (avail_features.csv.gz, a1/a3, same scale,
@@ -184,11 +187,13 @@ def availability_tables(games):
     lst = pd.read_pickle(PROCESSED_DIR / "avail_listed.pkl")
     lst = lst[(lst.cutoff == AVAIL_CUTOFF) & lst.pidx.notna() & lst.g.notna()]
     pplay = {(int(r.g), int(r.side), int(r.pidx)): float(r.p_play) for r in lst.itertuples()}
-    return a1, a3, pplay
+    lost = (m.min_lost_home - m.min_lost_away).fillna(0).to_numpy()
+    nout = (m.n_out_home - m.n_out_away).fillna(0).to_numpy()
+    return a1, a3, pplay, lost, nout
 
 
-def apply_availability(D):
-    a1, a3, pplay = availability_tables(D.games)
+def apply_availability(D, extra=False):
+    a1, a3, pplay, lost, nout = availability_tables(D.games)
     pidx = np.load(PROCESSED_DIR / f"dl_{D.mode}_pidx.npy")
     exp = D.exp.cpu().numpy()
     n = 0
@@ -201,13 +206,15 @@ def apply_availability(D):
     w = D.wide_all.cpu().numpy()
     ok = np.isfinite(a1) & np.isfinite(a3)
     w[ok, 1], w[ok, 2] = a1[ok] / 100.0, a3[ok] / 5.0
+    if extra:   # minutes lost in units of 48 (one full player), players out as a count
+        w = np.concatenate([w, (lost / 48.0)[:, None], nout[:, None]], 1).astype(np.float32)
     D.wide_all = torch.tensor(w).to(D.wide_all.device)
     print(f"availability: {n} listed roster slots scaled, rating scalars replaced on {ok.sum()} games", flush=True)
 
 
-def run_dl(name, folds, seeds, distill=None, avail=False):
+def run_dl(name, folds, seeds, distill=None, avail=False, extra=False):
     from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
-    cfg = DL_CFG[name.replace("_dist50", "").replace("_avail", "")]
+    cfg = DL_CFG[name.replace("_dist50", "").replace("_avail2", "").replace("_avail", "")]
     D = None
     for test in folds:
         if (PARTS / f"{name}_{test}.csv").exists():
@@ -218,7 +225,7 @@ def run_dl(name, folds, seeds, distill=None, avail=False):
         if D is None:
             D = Data("previous", val_season, test)
             if avail:
-                apply_availability(D)
+                apply_availability(D, extra)
             if distill is not None:     # soft training target; validation, temperature and scores keep D.y
                 pc = closing_prob(D.games)
                 y = D.y.cpu().numpy()
@@ -264,24 +271,28 @@ def scalar_table():
     return df
 
 
-def run_logreg(window, folds, avail=False):
+def run_logreg(window, folds, avail=False, extra=False):
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
     df = scalar_table()
-    name = f"logreg_w{window}" + ("_avail" if avail else "")
+    name = f"logreg_w{window}" + ("_avail2" if extra else "_avail" if avail else "")
+    cols = list(SCALARS)
     if avail:
-        a1, a3, _ = availability_tables(df)
+        a1, a3, _, lost, nout = availability_tables(df)
+        if extra:
+            df["min_lost"], df["n_out"] = lost, nout
+            cols += ["min_lost", "n_out"]
         ok = np.isfinite(a1) & np.isfinite(a3)
         df.loc[ok, "p1_prev"], df.loc[ok, "p3_prev"] = a1[ok] / 100.0, a3[ok] / 5.0
     for test in folds:
         t0 = time.time()
         val_season = prev_season(test)
-        ok = df[SCALARS].notna().all(axis=1).to_numpy()
+        ok = df[cols].notna().all(axis=1).to_numpy()
         tr = df.sstart.isin(train_seasons(val_season, window)).to_numpy() & ok
         va = (df.season == val_season).to_numpy() & ok
         te = (df.season == test).to_numpy() & ok
-        sc = StandardScaler().fit(df.loc[tr, SCALARS])
-        X = sc.transform(df[SCALARS].fillna(0))
+        sc = StandardScaler().fit(df.loc[tr, cols])
+        X = sc.transform(df[cols].fillna(0))
         y = df.home_win.to_numpy()
         best = None
         for C in C_GRID:
@@ -294,7 +305,7 @@ def run_logreg(window, folds, avail=False):
         keep = va | te
         p = m.predict_proba(X[keep])[:, 1]
         info = {"model": name, "test": test, "val_season": val_season, "C": C, "val_log_loss": ll,
-                "n_train": int(tr.sum()), "coef": dict(zip(SCALARS, m.coef_[0].tolist())), "seconds": round(time.time() - t0)}
+                "n_train": int(tr.sum()), "coef": dict(zip(cols, m.coef_[0].tolist())), "seconds": round(time.time() - t0)}
         write_part(name, test, df[keep], np.where(va[keep], "val", "test"), p, p, info)
 
 
@@ -311,10 +322,10 @@ def main():
         run_main(12, folds, seeds, name=a.model, distill=DISTILL[a.model])
     elif a.model in DISTILL:
         run_dl(a.model, folds, seeds, distill=DISTILL[a.model])
-    elif a.model == "logreg_w12_avail":
-        run_logreg(12, folds, avail=True)
-    elif a.model.endswith("_avail"):
-        run_dl(a.model, folds, seeds, avail=True)
+    elif a.model in ("logreg_w12_avail", "logreg_w12_avail2"):
+        run_logreg(12, folds, avail=True, extra=a.model.endswith("2"))
+    elif a.model.endswith("_avail") or a.model.endswith("_avail2"):
+        run_dl(a.model, folds, seeds, avail=True, extra=a.model.endswith("2"))
     elif a.model.startswith("main_w"):
         run_main(int(a.model[6:]), folds, seeds)
     elif a.model.startswith("logreg_w"):

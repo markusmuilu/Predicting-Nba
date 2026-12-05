@@ -205,7 +205,7 @@ def train_one(D, cfg, seed):
     wide_on, trend, pr_on = cfg.get("wide", False), cfg.get("trend", "none"), cfg.get("pr", False)
     n_trend = 0 if trend == "none" else D.trend_all[trend].shape[1]
     target = cfg.get("target", "win")
-    model = SetsNet(cfg["encoder"], D.hf.shape[-1] + (D.pr.shape[-1] if pr_on else 0), D.seq.shape[-1], D.ctx.shape[-1], 3 if wide_on else 0, n_trend,
+    model = SetsNet(cfg["encoder"], D.hf.shape[-1] + (D.pr.shape[-1] if pr_on else 0), D.seq.shape[-1], D.ctx.shape[-1], D.wide_all.shape[1] if wide_on else 0, n_trend,
                     cfg.get("embed", 16), cfg.get("hidden", 32), cfg.get("gru_hidden", 32), cfg.get("dropout", 0.1),
                     aux=target != "win").to(DEVICE)
     model.trend_name, model.pr_on, model.target = trend, pr_on, target
