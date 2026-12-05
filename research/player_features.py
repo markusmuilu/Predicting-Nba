@@ -142,15 +142,23 @@ def previous_game_ids(games):
     return prev
 
 
-def build(roster_mode="actual"):
+def build(roster_mode="actual", seasons=None, raw=False):
     """
     roster_mode "actual":   the players who played in this game (optimistic, see module docstring).
     roster_mode "previous": the players who played in the team's previous game, which is
                             known before tip-off. Their features are the rows from that game,
                             so they are one game stale. Closer to what live prediction can see.
+
+    seasons, raw: for the walk-forward evaluation (research/walkforward.py). raw=True writes
+    player_dataset_ext{suffix}.npz and games_ext.csv with the features *unstandardised*, a
+    no-history flag per slot, and per-season sums of the player rows, so every fold can
+    standardise with its own training seasons and pick its own no-history minutes prior.
+    The default call is unchanged.
     """
-    games = load_games()
-    players = player_rows()
+    games = load_games(seasons)
+    players = player_rows(seasons)
+    if raw:
+        return _build_raw(roster_mode, games, players)
 
     # Prior for players with no history: the median minutes that debuting
     # players got in the *training* seasons only.
@@ -193,6 +201,51 @@ def build(roster_mode="actual"):
     print(f"[{roster_mode} roster] {n} games, {F} player features, {C} context features, "
           f"no-history minutes prior {prior:.1f}, players cut by the 15 cap: {truncated}")
     return games
+
+
+def _build_raw(roster_mode, games, players):
+    nohist = players["exp_min"].isna().to_numpy()
+    players["exp_min"] = players["exp_min"].fillna(12.0)      # provisional, only orders the roster; refitted per fold
+    seasons = sorted(players.season.unique())
+    feats = players[PLAYER_FEATURES].to_numpy(np.float64)
+    stats = {s: {"n": int((players.season == s).sum()),
+                 "sum": feats[(players.season == s).to_numpy()].sum(0),
+                 "sumsq": (feats[(players.season == s).to_numpy()] ** 2).sum(0),
+                 "debut_min": players.loc[(players.season == s) & (players.no_history == 1), "MIN"].to_numpy(float)}
+             for s in seasons}
+    players["nohist"] = nohist.astype(np.float32)
+    ctx = team_context(games)
+    grouped = {k: v for k, v in players.groupby(["GAME_ID", "TEAM_ABBREVIATION"])}
+    n, F, C = len(games), len(PLAYER_FEATURES), len(CONTEXT_FEATURES)
+    X = np.zeros((n, 2, MAX_PLAYERS, F), np.float32)
+    W = np.zeros((n, 2, MAX_PLAYERS), np.float32)
+    NH = np.zeros((n, 2, MAX_PLAYERS), np.float32)
+    CTX = np.zeros((n, 2, C), np.float32)
+    prev_ids = previous_game_ids(games)
+    keep = np.ones(n, bool)
+    for i, g in enumerate(games.itertuples()):
+        for side, team in enumerate((g.home, g.away)):
+            source = g.game_id
+            if roster_mode == "previous" and prev_ids[(g.game_id, team)] is not None:
+                source = prev_ids[(g.game_id, team)]
+            if (source, team) not in grouped:                   # a game with no player rows (one in 2012-13)
+                keep[i] = False
+                continue
+            roster = grouped[(source, team)].sort_values("exp_min", ascending=False).head(MAX_PLAYERS)
+            k = len(roster)
+            X[i, side, :k] = roster[PLAYER_FEATURES].to_numpy()
+            W[i, side, :k] = roster["exp_min"].clip(lower=0.5).to_numpy()
+            NH[i, side, :k] = roster["nohist"].to_numpy()
+            CTX[i, side] = ctx.loc[(g.game_id, team)].to_numpy()
+    suffix = "" if roster_mode == "actual" else f"_{roster_mode}"
+    np.savez_compressed(PROCESSED_DIR / f"player_dataset_ext{suffix}.npz", X=X[keep], W=W[keep], NH=NH[keep], CTX=CTX[keep],
+                        y=games["home_win"].to_numpy(np.float32)[keep],
+                        stat_seasons=np.array(seasons), stat_n=np.array([stats[s]["n"] for s in seasons]),
+                        stat_sum=np.stack([stats[s]["sum"] for s in seasons]), stat_sumsq=np.stack([stats[s]["sumsq"] for s in seasons]),
+                        **{f"debut_{s}": stats[s]["debut_min"] for s in seasons})
+    games[keep].to_csv(PROCESSED_DIR / "games_ext.csv", index=False)
+    print(f"[{roster_mode} roster, raw] {keep.sum()} games ({(~keep).sum()} dropped), seasons {seasons[0]}..{seasons[-1]}")
+    return games[keep]
 
 
 if __name__ == "__main__":

@@ -1,0 +1,252 @@
+"""
+Walk-forward evaluation of the ratings models against the live main player model.
+
+Folds: each test season from 2021-22 to 2025-26 is predicted by models trained on the seasons
+before its validation season (the season just before the test season), from 2012-13 at the
+earliest, early-stopped and temperature-fitted on the validation season. The test season is
+only ever predicted, once per fold.
+
+Models, all with fixed settings (no search on any fold):
+
+  main_w4, main_w12    the live main player model (Deep Sets over the 23 player features,
+                       previous-game roster, research/train.py) trained on the last 4 or 12
+                       seasons before validation; settings as chosen in
+                       results/player_model_training_previous.json
+  hf_w12_pr_wide       research/dl_train.py: hand features + each player's own ratings + the three
+                       game-level rating scalars added to the logit
+  both_w12_pr_wide     the same plus a GRU (Gated Recurrent Unit) over each player's last 20 games;
+                       gru 64, embed 32, dropout 0.2, weight decay 0.01
+  logreg_w12           logistic regression on 7 scalars (team Elo difference, player Elo and ridge
+                       differences, rest and back-to-back of both teams), C picked on validation
+
+Every network is trained with five seeds; logits are averaged, then one temperature is fitted on
+validation.
+
+Known contamination, stated rather than fixed (see the session note): the team Elo, player Elo and
+ridge settings and the two dl_train configurations were chosen on 2024-25, which lies after the
+test season of the first three folds; and the dl_data input scaling constants were computed on
+2012-13..2023-24. Player-rating and main-model feature scaling is recomputed per fold.
+
+Usage:  python -m research.walkforward <model> [--folds 2021-22,...] [--seeds 42,43,44,45,46] [--threads 4]
+Writes results/walkforward/parts/<model>_<test season>.csv and <model>_<test season>.json and skips
+folds whose part file already exists, so a crashed night can be resumed.
+"""
+
+import argparse
+import json
+import time
+
+import numpy as np
+import pandas as pd
+import torch
+
+from research.config import PROCESSED_DIR, RESULTS_DIR
+
+OUT = RESULTS_DIR / "walkforward"
+PARTS = OUT / "parts"
+TEST_SEASONS = ["2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
+FIRST_TRAIN = 2012
+SEEDS = [42, 43, 44, 45, 46]
+
+MAIN_CFG = {"embed_dim": 16, "hidden": 32, "dropout": 0.3, "weight_decay": 1e-4, "antisymmetric": True}
+DL_CFG = {
+    "hf_w12_pr_wide": {"encoder": "hf", "window": 12, "pr": True, "wide": True, "embed": 16, "hidden": 32, "dropout": 0.1},
+    "both_w12_pr_wide": {"encoder": "both", "window": 12, "pr": True, "wide": True, "gru_hidden": 64, "embed": 32,
+                         "dropout": 0.2, "wd": 0.01},
+}
+MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w12"]
+KEEP_COLS = ["game_id", "date", "season", "home", "away", "home_win"]
+
+
+def prev_season(s):
+    a = int(s[:4]) - 1
+    return f"{a}-{str(a + 1)[2:]}"
+
+
+def train_seasons(val_season, window):
+    v = int(val_season[:4])
+    return list(range(max(FIRST_TRAIN, v - window), v))
+
+
+def write_part(model, test, games, split, p, p_raw, info):
+    PARTS.mkdir(parents=True, exist_ok=True)
+    out = games[KEEP_COLS].copy()
+    out["game_id"] = out["game_id"].astype(str)
+    out = out.assign(split=split, fold_test=test, p_home=p, p_home_raw=p_raw)
+    out.to_csv(PARTS / f"{model}_{test}.csv", index=False)
+    (PARTS / f"{model}_{test}.json").write_text(json.dumps(info, indent=1, default=float))
+    t = out[out.split == "test"]
+    ll = -np.mean(t.home_win * np.log(t.p_home) + (1 - t.home_win) * np.log(1 - t.p_home))
+    print(f"{model:18s} test {test}  n={len(t)}  log loss {ll:.4f}  ({info['seconds']} s)", flush=True)
+    return ll
+
+
+# ── live main player model ───────────────────────────────────────────────────────────────────────
+
+class MainData:
+    def __init__(self):
+        d = np.load(PROCESSED_DIR / "player_dataset_ext_previous.npz")
+        self.d = {k: d[k] for k in d.files}
+        self.games = pd.read_csv(PROCESSED_DIR / "games_ext.csv", dtype={"game_id": str})
+        self.sstart = self.games.season.str[:4].astype(int).to_numpy()
+        self.seasons = [str(s) for s in self.d["stat_seasons"]]
+
+    def fold(self, val_season, window):
+        tr_years = train_seasons(val_season, window)
+        pick = [i for i, s in enumerate(self.seasons) if int(s[:4]) in tr_years]
+        n = self.d["stat_n"][pick].sum()
+        mu = self.d["stat_sum"][pick].sum(0) / n
+        var = (self.d["stat_sumsq"][pick].sum(0) - n * mu ** 2) / (n - 1)
+        sd = np.sqrt(np.clip(var, 0, None))
+        sd[sd == 0] = 1.0
+        prior = float(np.median(np.concatenate([self.d[f"debut_{self.seasons[i]}"] for i in pick])))
+        W0 = self.d["W"]
+        X = np.where((W0 > 0)[..., None], (self.d["X"] - mu) / sd, 0.0).astype(np.float32)
+        W = np.where(self.d["NH"] > 0, max(prior, 0.5), W0).astype(np.float32)
+        masks = {"train": np.isin(self.sstart, tr_years),
+                 "val": (self.games.season == val_season).to_numpy(),
+                 "test": (self.games.season == prev_season_inv(val_season)).to_numpy()}
+        return X, W, masks, prior
+
+
+def prev_season_inv(val_season):
+    a = int(val_season[:4]) + 1
+    return f"{a}-{str(a + 1)[2:]}"
+
+
+def run_main(window, folds, seeds):
+    from research.train import fit_temperature, train_one
+    device = torch.device("cpu")
+    D = MainData()
+    name = f"main_w{window}"
+    for test in folds:
+        if (PARTS / f"{name}_{test}.csv").exists():
+            print(f"{name} {test}: part exists, skipped", flush=True)
+            continue
+        t0 = time.time()
+        val_season = prev_season(test)
+        X, W, m, prior = D.fold(val_season, window)
+        T = lambda mask: [torch.tensor(a[mask], device=device) for a in (X, W, D.d["CTX"], D.d["y"])]
+        train, val = T(m["train"]), T(m["val"])
+        models, runs = [], []
+        for s in seeds:
+            model, ll, ep = train_one(MAIN_CFG, s, train, val, X.shape[-1], D.d["CTX"].shape[-1], device)
+            models.append(model)
+            runs.append({"seed": s, "val_log_loss": ll, "best_epoch": ep})
+        keep = m["val"] | m["test"]
+        x, w, c, y = T(keep)
+        with torch.no_grad():
+            logits = torch.stack([mm.eval()(x, w, c) for mm in models]).mean(0)
+        vpos = torch.tensor(m["val"][keep])
+        temp = fit_temperature(logits[vpos], y[vpos])
+        games = D.games[keep]
+        split = np.where(m["val"][keep], "val", "test")
+        info = {"model": name, "test": test, "val_season": val_season, "train_seasons": train_seasons(val_season, window),
+                "n_train": int(m["train"].sum()), "cfg": MAIN_CFG, "prior_minutes": prior, "temperature": temp,
+                "seeds": runs, "seconds": round(time.time() - t0)}
+        write_part(name, test, games, split, torch.sigmoid(logits / temp).numpy(), torch.sigmoid(logits).numpy(), info)
+
+
+# ── dl_train models ──────────────────────────────────────────────────────────────────────────────
+
+def run_dl(name, folds, seeds):
+    from research.dl_train import Data, fit_temperature, predict, train_one
+    cfg = DL_CFG[name]
+    D = None
+    for test in folds:
+        if (PARTS / f"{name}_{test}.csv").exists():
+            print(f"{name} {test}: part exists, skipped", flush=True)
+            continue
+        t0 = time.time()
+        val_season = prev_season(test)
+        if D is None:
+            D = Data("previous", val_season, test)
+        else:
+            D.set_fold(val_season, test)
+        models, runs = [], []
+        for s in seeds:
+            model, ll, ep = train_one(D, cfg, s)
+            models.append(model)
+            runs.append({"seed": s, "val_log_loss": ll, "best_epoch": ep, "seconds": round(time.time() - t0)})
+            print(f"  {name} {test} seed {s}: val {ll:.4f} epoch {ep} ({round(time.time() - t0)} s)", flush=True)
+        idx = np.where(D.val | D.test)[0]
+        with torch.no_grad():
+            logits = torch.stack([predict(mm, D, idx) for mm in models]).mean(0)
+        vpos = torch.as_tensor(D.val[idx])
+        temp = fit_temperature(logits[vpos], D.y[torch.as_tensor(idx)][vpos])
+        games = D.games.iloc[idx]
+        split = np.where(D.val[idx], "val", "test")
+        info = {"model": name, "test": test, "val_season": val_season, "cfg": cfg,
+                "n_train": int(D.train_mask(cfg["window"]).sum()), "temperature": temp, "seeds": runs,
+                "seconds": round(time.time() - t0)}
+        write_part(name, test, games, split, torch.sigmoid(logits / temp).numpy(), torch.sigmoid(logits).numpy(), info)
+
+
+# ── 7-scalar logistic regression ─────────────────────────────────────────────────────────────────
+
+SCALARS = ["elo_diff", "p1_prev", "p3_prev", "rest_h", "b2b_h", "rest_a", "b2b_a"]
+C_GRID = [0.003, 0.01, 0.03, 0.1, 0.3, 1.0]
+
+
+def scalar_table():
+    games = pd.read_csv(PROCESSED_DIR / "dl_games.csv", dtype={"game_id": str})
+    elo = pd.read_csv(PROCESSED_DIR / "team_elo.csv", dtype={"game_id": str})[["game_id", "elo_home", "elo_away"]]
+    rat = pd.read_csv(PROCESSED_DIR / "player_ratings.csv", dtype={"game_id": str})[["game_id", "p1_prev", "p3_prev"]]
+    ctx = np.load(PROCESSED_DIR / "dl_previous_ctx.npy")
+    df = games[KEEP_COLS].assign(rest_h=ctx[:, 0, 0], b2b_h=ctx[:, 0, 1], rest_a=ctx[:, 1, 0], b2b_a=ctx[:, 1, 1])
+    df = df.merge(elo, on="game_id", how="left").merge(rat, on="game_id", how="left")
+    df["elo_diff"] = (df.elo_home - df.elo_away) / 100.0
+    df["p1_prev"], df["p3_prev"] = df.p1_prev / 100.0, df.p3_prev / 5.0
+    df["sstart"] = df.season.str[:4].astype(int)
+    return df
+
+
+def run_logreg(window, folds):
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.preprocessing import StandardScaler
+    df = scalar_table()
+    name = f"logreg_w{window}"
+    for test in folds:
+        t0 = time.time()
+        val_season = prev_season(test)
+        ok = df[SCALARS].notna().all(axis=1).to_numpy()
+        tr = df.sstart.isin(train_seasons(val_season, window)).to_numpy() & ok
+        va = (df.season == val_season).to_numpy() & ok
+        te = (df.season == test).to_numpy() & ok
+        sc = StandardScaler().fit(df.loc[tr, SCALARS])
+        X = sc.transform(df[SCALARS].fillna(0))
+        y = df.home_win.to_numpy()
+        best = None
+        for C in C_GRID:
+            m = LogisticRegression(C=C, max_iter=3000).fit(X[tr], y[tr])
+            p = np.clip(m.predict_proba(X[va])[:, 1], 1e-6, 1 - 1e-6)
+            ll = -np.mean(y[va] * np.log(p) + (1 - y[va]) * np.log(1 - p))
+            if best is None or ll < best[0]:
+                best = (ll, C, m)
+        ll, C, m = best
+        keep = va | te
+        p = m.predict_proba(X[keep])[:, 1]
+        info = {"model": name, "test": test, "val_season": val_season, "C": C, "val_log_loss": ll,
+                "n_train": int(tr.sum()), "coef": dict(zip(SCALARS, m.coef_[0].tolist())), "seconds": round(time.time() - t0)}
+        write_part(name, test, df[keep], np.where(va[keep], "val", "test"), p, p, info)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("model", choices=MODELS)
+    ap.add_argument("--folds", default=",".join(TEST_SEASONS))
+    ap.add_argument("--seeds", default=",".join(map(str, SEEDS)))
+    ap.add_argument("--threads", type=int, default=4)
+    a = ap.parse_args()
+    torch.set_num_threads(a.threads)
+    folds, seeds = a.folds.split(","), [int(s) for s in a.seeds.split(",")]
+    if a.model.startswith("main_w"):
+        run_main(int(a.model[6:]), folds, seeds)
+    elif a.model.startswith("logreg_w"):
+        run_logreg(int(a.model[8:]), folds)
+    else:
+        run_dl(a.model, folds, seeds)
+
+
+if __name__ == "__main__":
+    main()

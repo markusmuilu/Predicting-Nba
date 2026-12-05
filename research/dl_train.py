@@ -111,9 +111,16 @@ def set_seed(seed):
 
 
 class Data:
-    """All arrays on the GPU, plus masks for the split and the game-level scalar inputs."""
+    """
+    All arrays on the GPU, plus masks for the split and the game-level scalar inputs.
 
-    def __init__(self, mode):
+    The validation and test seasons default to the fixed split in config.py. Pass others (or call
+    set_fold later) for a walk-forward evaluation; everything that depends on the split (the masks,
+    the standardisation of the player ratings, the trend inputs, the total-points scale) is
+    recomputed from the games before the validation season.
+    """
+
+    def __init__(self, mode, val_season=VAL_SEASON, test_season=TEST_SEASON):
         self.mode = mode
         g = pd.read_csv(PROCESSED_DIR / "dl_games.csv", dtype={"game_id": str})
         self.games = g
@@ -128,38 +135,46 @@ class Data:
         m = g[["game_id"]].merge(elo, on="game_id", how="left").merge(rat[["game_id", p1col, p3col]], on="game_id", how="left")
         self.wide_all = torch.tensor(np.stack([(m.elo_home - m.elo_away).fillna(0) / 100.0,
                                                m[p1col].fillna(0) / 100.0, m[p3col].fillna(0) / 5.0], 1).astype(np.float32)).to(DEVICE)
-        sstart = g["season_start"].to_numpy()
-        train_ref = sstart < int(VAL_SEASON[:4])
-        self.pr = None
+        self.sstart = g["season_start"].to_numpy()
+        self.pr_raw, self.pr_slot = None, None
         snap1, snap3 = PROCESSED_DIR / "snap_p1.npy", PROCESSED_DIR / "snap_p3.npy"
         pidx_path = PROCESSED_DIR / f"dl_{mode}_pidx.npy"
         if snap1.exists() and snap3.exists() and pidx_path.exists():
             pidx = np.load(pidx_path)
             rows, pi = np.arange(len(g))[:, None, None], np.clip(pidx, 0, None)
-            slots = []
-            for snap in (np.load(snap1), np.load(snap3)):
-                r = np.where(pidx >= 0, snap[rows, pi], 0.0)
-                use = (pidx >= 0) & train_ref[:, None, None]       # standardise with pre-validation slots only
-                r = np.where(pidx >= 0, (r - r[use].mean()) / r[use].std(), 0.0)
-                slots.append(r)
-            self.pr = torch.tensor(np.stack(slots, -1).astype(np.float32)).to(DEVICE)
+            self.pr_slot = pidx >= 0
+            # Raw ratings per slot; standardised per fold in set_fold. Loaded one at a time to save memory.
+            self.pr_raw = np.stack([np.where(self.pr_slot, np.load(f, mmap_mode="r")[rows, pi], 0.0).astype(np.float32)
+                                    for f in (snap1, snap3)], -1)
+        self.set_fold(val_season, test_season)
+
+    def set_fold(self, val_season, test_season):
+        g, sstart = self.games, self.sstart
+        self.val_season, self.test_season = val_season, test_season
+        self.val_start = int(val_season[:4])
+        train_ref = sstart < self.val_start
+        self.pr = None
+        if self.pr_raw is not None:
+            use = self.pr_slot & train_ref[:, None, None]          # standardise with pre-validation slots only
+            r = self.pr_raw
+            mu, sd = r[use].mean(0), r[use].std(0)
+            self.pr = torch.tensor(np.where(self.pr_slot[..., None], (r - mu) / sd, 0.0).astype(np.float32)).to(DEVICE)
         yr = (sstart - sstart[train_ref].mean()) / sstart[train_ref].std()
         ppg = (g.league_ppg - g.league_ppg[train_ref].mean()) / g.league_ppg[train_ref].std()
         hw = (g.league_home_win - g.league_home_win[train_ref].mean()) / g.league_home_win[train_ref].std()
         self.trend_all = {"none": None, "year": torch.tensor(yr[:, None].astype(np.float32)).to(DEVICE),
                           "league": torch.tensor(np.stack([ppg, hw], 1).astype(np.float32)).to(DEVICE)}
-        self.sstart = sstart
         # Margin in units of 12 points; total points relative to the league's running average (point-in-time),
         # so the changing scoring level of different eras is not mistaken for signal.
         self.ms = torch.tensor(((g.PTS_home - g.PTS_away) / 12.0).to_numpy(np.float32)).to(DEVICE)
         dev = (g.PTS_home + g.PTS_away) - 2 * g.league_ppg
         self.tz = torch.tensor((dev / dev[train_ref].std()).to_numpy(np.float32)).to(DEVICE)
-        self.val = (g.season == VAL_SEASON).to_numpy()
-        self.test = (g.season == TEST_SEASON).to_numpy()
+        self.val = (g.season == val_season).to_numpy()
+        self.test = (g.season == test_season).to_numpy()
 
     def train_mask(self, n_seasons):
-        first = int(VAL_SEASON[:4]) - n_seasons
-        return (self.sstart >= first) & (self.sstart < int(VAL_SEASON[:4]))
+        first = self.val_start - n_seasons
+        return (self.sstart >= first) & (self.sstart < self.val_start)
 
 
 def batch(D, idx, wide_on, trend, pr_on=False):
@@ -204,7 +219,7 @@ def train_one(D, cfg, seed):
     tau = cfg.get("recency_tau")
     weights = torch.ones(len(D.y), device=DEVICE)
     if tau:
-        age = (int(VAL_SEASON[:4]) - 1) - D.sstart
+        age = (D.val_start - 1) - D.sstart
         weights = torch.tensor(np.exp(-np.clip(age, 0, None) / tau).astype(np.float32)).to(DEVICE)
 
     gen = torch.Generator().manual_seed(seed)
@@ -284,7 +299,7 @@ def run_experiment(D, name, base_cfg, search, seeds=(42, 43, 44, 45, 46), log=No
     p = torch.sigmoid(logits / T).cpu().numpy()
     games = D.games.iloc[idx][["game_id", "date", "season", "home", "away", "home_win"]].assign(p_home=p)
     games.to_csv(RESULTS_DIR / f"pred_dl_{name}.csv", index=False)
-    vm = classification_metrics(games.home_win[games.season == VAL_SEASON], games.p_home[games.season == VAL_SEASON])
+    vm = classification_metrics(games.home_win[games.season == D.val_season], games.p_home[games.season == D.val_season])
     rec = {"name": name, "cfg": cfg, "temperature": T, "val": vm, "n_tried": len(tried), "tried": tried,
            "seconds": round(time.time() - t0)}
     print(f"{name:34s} val log loss {vm['log_loss']:.4f}  acc {vm['accuracy']:.3f}  (T={T:.2f}, {len(tried)} configs, {rec['seconds']}s)", flush=True)

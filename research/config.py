@@ -5,16 +5,18 @@ Everything that defines the experiment lives here, so the split and the seeds
 cannot drift between scripts.
 """
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # Local cache for downloaded data. data/ is git-ignored.
 RAW_DIR = ROOT / "data" / "raw"
-PROCESSED_DIR = ROOT / "data" / "processed"
+# NBA_PROCESSED_DIR points the research code at another processed folder (used by the smoke test).
+PROCESSED_DIR = Path(os.environ.get("NBA_PROCESSED_DIR", ROOT / "data" / "processed"))
 
 # Outputs that are committed: metrics, plots, predictions per model.
-RESULTS_DIR = ROOT / "research" / "results"
+RESULTS_DIR = Path(os.environ.get("NBA_RESULTS_DIR", ROOT / "research" / "results"))
 
 SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
 
