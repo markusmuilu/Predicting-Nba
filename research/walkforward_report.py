@@ -61,7 +61,7 @@ def market_table():
     """
     Market home-win probability per game, de-vigged. Historical closing moneylines (data/raw/odds_hist, SBR and a
     public SBR-scraped sqlite, fetched 06 Dec; rows with overround above 1.10 dropped as bad) first; for games they
-    lack, the production pipeline's own prices (Pinnacle, about 75 minutes before tip, 2025-26 from January).
+    lack, the old production pipeline's prices (Pinnacle, captured at 12:00 Finnish time on game day, so hours before tip; 2025-26 from January).
     """
     frames = []
     hist = RAW_DIR / "odds_hist" / "odds_hist_clean.csv"
@@ -75,7 +75,7 @@ def market_table():
         h = pd.DataFrame(json.loads(path.read_text())).rename(columns={"team": "home", "opponent": "away"})
         h = h[h.home_odds.notna() & h.away_odds.notna()]
         h["p_market"] = devig(h.home_odds.astype(float), h.away_odds.astype(float))
-        frames.append(h.assign(market_src="live_T75")[["date", "home", "away", "p_market", "market_src"]])
+        frames.append(h.assign(market_src="prod_noon_fi")[["date", "home", "away", "p_market", "market_src"]])
     if not frames:
         return None
     return pd.concat(frames).drop_duplicates(["date", "home", "away"], keep="first")
