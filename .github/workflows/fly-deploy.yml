@@ -7,6 +7,7 @@ on:
       - main
     paths-ignore:
       - .github/workflows/finland.yml    # the Finnish job runs on GitHub, not on Fly
+      - box/**                           # jobs that run on the jarvis box, not on Fly
 jobs:
   deploy:
     name: Deploy app
