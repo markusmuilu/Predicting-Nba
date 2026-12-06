@@ -61,7 +61,8 @@ MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w
           "hf_w12_pr_wide_avail2_mg", "both_w12_pr_wide_avail2_mg",
           "hf_w12_pr_wide_avail2_pri", "both_w12_pr_wide_avail2_pri",
           "hf_w12_pr_wide_avail2_prr", "both_w12_pr_wide_avail2_prr"] + \
-         [f"{m}_w12_pr_wide_avail2_pl{l}" for m in ("hf", "both") for l in (10, 30, 300)]   # _prr: NBA_PROCESSED_DIR=data/processed_prior_roll (SPM refitted per season)   # _pri: run with NBA_PROCESSED_DIR=data/processed_prior
+         [f"{m}_w12_pr_wide_avail2_pl{l}" for m in ("hf", "both") for l in (10, 30, 300)] + \
+         ["hf_w12_pr_wide_avail2_plus", "both_w12_pr_wide_avail2_plus", "hf_w12_pr_wide_avail2_pri_plus", "both_w12_pr_wide_avail2_pri_plus"]   # _prr: NBA_PROCESSED_DIR=data/processed_prior_roll (SPM refitted per season)   # _pri: run with NBA_PROCESSED_DIR=data/processed_prior
 # outonly: what the live model already does (drop players listed Out before predicting), as the fair baseline for
 # availability: listed players with P(plays) < 0.5 get zero expected minutes, nothing else changes.
 # avail2 (added after the logreg screen in research/avail_variants.py): also minutes lost and players out
@@ -199,7 +200,7 @@ def availability_tables(games):
     return a1, a3, pplay, lost, nout
 
 
-def apply_availability(D, extra=False, outonly=False):
+def apply_availability(D, extra=False, outonly=False, plus=False):
     a1, a3, pplay, lost, nout = availability_tables(D.games)
     if outonly:
         pplay = {k: (0.0 if v < 0.5 else 1.0) for k, v in pplay.items()}
@@ -220,14 +221,18 @@ def apply_availability(D, extra=False, outonly=False):
     w[ok, 1], w[ok, 2] = a1[ok] / 100.0, a3[ok] / 5.0
     if extra:   # minutes lost in units of 48 (one full player), players out as a count
         w = np.concatenate([w, (lost / 48.0)[:, None], nout[:, None]], 1).astype(np.float32)
+    if plus:    # _plus: opponent 3P luck, inexperience difference, top-3 minute share shift (research/extra_wide.py), scaled to sd ~1
+        ew = pd.read_csv(PROCESSED_DIR / "extra_wide.csv.gz", dtype={"game_id": str}).set_index("game_id").reindex(D.games.game_id).fillna(0)
+        add = np.stack([ew.opp_luck * 5, ew.unc_diff * 10, ew.top3_shift * 10], 1).astype(np.float32)
+        w = np.concatenate([w, add], 1).astype(np.float32)
     D.wide_all = torch.tensor(w).to(D.wide_all.device)
     print(f"availability: {n} listed roster slots scaled, rating scalars replaced on {ok.sum()} games", flush=True)
 
 
-def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=False):
+def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=False, plus=False):
     from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
     import re
-    cfg = DL_CFG[re.sub(r"_pl\d+$", "", name).replace("_prr", "").replace("_pri", "").replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
+    cfg = DL_CFG[re.sub(r"_pl\d+$", "", name.replace("_plus", "")).replace("_prr", "").replace("_pri", "").replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
     if name.endswith("_wm"):    # win AND margin: the margin head is extra supervision (career-session suggestion 6 Dec)
         cfg = dict(cfg, target="wm")
     if name.endswith("_mg"):    # margin only, p = Phi(margin / sigma) (ridge on the margin beat logreg by +0.0009, 4/5)
@@ -242,7 +247,7 @@ def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=F
         if D is None:
             D = Data("previous", val_season, test)
             if avail or outonly:
-                apply_availability(D, extra, outonly)
+                apply_availability(D, extra, outonly, plus)
             if distill is not None:     # soft training target; validation, temperature and scores keep D.y
                 pc = closing_prob(D.games)
                 y = D.y.cpu().numpy()
@@ -343,6 +348,10 @@ def main():
         run_logreg(12, folds, avail=True, extra=a.model.endswith("2"))
     elif a.model.endswith("_outonly"):
         run_dl(a.model, folds, seeds, outonly=True)
+    elif a.model.endswith("_plus"):
+        if "_pri" in a.model:
+            assert PROCESSED_DIR.name == "processed_prior", "run _pri_plus with NBA_PROCESSED_DIR=data/processed_prior"
+        run_dl(a.model, folds, seeds, avail=True, extra=True, plus=True)
     elif a.model.endswith("_avail2_pri") or a.model.endswith("_avail2_prr") or "_avail2_pl" in a.model:
         # _plN: prior ridge with lam N, folder data/processed_prior_lN (lam 100 is _pri, folder processed_prior)
         want = "processed_prior_roll" if a.model.endswith("_prr") else ("processed_prior" if a.model.endswith("_pri") else "processed_prior_l" + a.model.split("_pl")[-1])
