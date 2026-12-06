@@ -15,9 +15,10 @@ Two stages, both driven by `tick` (cron every 10 minutes):
   morning  once a day after 06:00 ET: refetch this season's box-score logs, read today's ESPN schedule, append the
            unplayed games to the game table (research/player_features.load_games, NBA_LIVE_SCHEDULE) and rebuild
            Elo, player ratings, the network dataset, rating snapshots and the lam-10 prior ridge.
-  slot     when games tip in 12-55 minutes and have no prediction yet: download today's official injury reports,
-           rebuild the availability inputs, retrain and predict, append one line per game to
-           data/shadow/predictions.jsonl (git-ignored).
+  slot     at four stages per game (STAGES: early = first tick after the morning build, T-180, T-60 = the main one,
+           late = 12-24 min before tip reading the T-15 report snapshot): download today's official injury reports,
+           rebuild the availability inputs, predict with the saved models, append one line per game, stage and model
+           to data/shadow/predictions.jsonl (git-ignored).
 Run: python -m research.shadow tick | morning | slot | status
 """
 import json
@@ -60,9 +61,11 @@ def env(processed):
     return e
 
 
-def run(module, processed, *args):
+def run(module, processed, *args, extra=None):
     t = time.time()
-    r = subprocess.run(["nice", PY, "-m", module, *args], cwd=ROOT, env=env(processed), capture_output=True, text=True)
+    e = env(processed)
+    e.update(extra or {})
+    r = subprocess.run(["nice", PY, "-m", module, *args], cwd=ROOT, env=e, capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError(f"{module} failed: {r.stderr[-600:]}")
     log(f"  {module} {' '.join(args)} ok ({time.time() - t:.0f} s)")
@@ -140,7 +143,12 @@ def fetch_pdfs(day):
     log(f"  injury reports: {n} new today")
 
 
-def slot(due):
+# Stages: (earliest, latest minutes before tip, report snapshot read for the live season). Within a day only the injury
+# report changes (box scores arrive overnight), so the stages show how the prediction moves with the report.
+STAGES = {"early": (240, 100000, None), "T-180": (170, 192, None), "T-60": (40, 58, None), "late": (12, 24, "15")}
+
+
+def slot(due, stage="T-60"):
     day = today_et()
     fetch_pdfs(day)
     run("research.live_injuries", BASE)
@@ -152,11 +160,13 @@ def slot(due):
             continue                  # trained on the PC; skipped until its weights are in data/shadow/models
         part = RES / "walkforward/parts" / f"{model}_2026-27.csv"
         part.unlink(missing_ok=True)
-        run("research.walkforward", folder, model, "--folds", "2026-27", "--threads", "4")
+        cut = STAGES[stage][2]
+        run("research.walkforward", folder, model, "--folds", "2026-27", "--threads", "4",
+            extra={"NBA_AVAIL_TEST_CUTOFF": cut} if cut else None)
         p = pd.read_csv(part, dtype={"game_id": str}).set_index("game_id")
         for g in due.itertuples():
             if g.game_id in p.index:
-                out.append({"made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "model": key,
+                out.append({"made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stage": stage, "model": key,
                             "espn_id": str(g.espn_id), "date": g.date, "tip_utc": g.tip_utc, "home": g.home, "away": g.away,
                             "p_home": round(float(p.loc[g.game_id, "p_home"]), 4)})
     # The best research model: logit average of the GRU and hand-feature networks, both with the prior.
@@ -177,9 +187,9 @@ def slot(due):
         for r in out:
             f.write(json.dumps(r) + "\n")
     st = state()
-    st["logged"] = sorted(set(st["logged"]) | {r["espn_id"] for r in out})[-400:]
+    st["logged"] = sorted(set(st["logged"]) | {f"{r['espn_id']}:{stage}" for r in out})[-1600:]
     STATE.write_text(json.dumps(st))
-    log(f"slot: logged {len(out)} predictions for {len(due)} games")
+    log(f"slot {stage}: logged {len(out)} predictions for {len(due)} games")
     return out
 
 
@@ -196,9 +206,11 @@ def tick():
     if s.empty:
         return
     mins = (pd.to_datetime(s.tip_utc, utc=True) - pd.Timestamp.now(tz="UTC")).dt.total_seconds() / 60
-    due = s[(mins <= 55) & (mins >= 12) & ~s.espn_id.isin(st["logged"])]
-    if len(due):
-        slot(due)
+    for stage, (lo, hi, _) in STAGES.items():
+        due = s[(mins >= lo) & (mins <= hi) & ~(s.espn_id + ":" + stage).isin(st["logged"])]
+        if len(due):
+            slot(due, stage)
+            st = state()
 
 
 def status():

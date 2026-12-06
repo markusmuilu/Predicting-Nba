@@ -190,12 +190,18 @@ def run_main(window, folds, seeds, name=None, distill=None):
 def availability_tables(games):
     """Per dl_games row: adjusted rating diffs (NaN without a report) and the listed players' P(plays) per slot."""
     f = pd.read_csv(PROCESSED_DIR / "avail_features.csv.gz", dtype={"game_id": str})
-    f = f[f.cutoff == AVAIL_CUTOFF]
+    # NBA_AVAIL_TEST_CUTOFF (shadow model, late stage): the live season's games read a later report snapshot (T-15),
+    # every earlier season keeps T-60, so the training and validation inputs are unchanged.
+    late = os.environ.get("NBA_AVAIL_TEST_CUTOFF")
+    live_ids = set(games.game_id[games.season == "2026-27"]) if late else set()
+    want = lambda cut, gid: np.where(np.isin(gid, list(live_ids)), int(late), AVAIL_CUTOFF) if late else AVAIL_CUTOFF
+    f = f[f.cutoff.to_numpy() == want(None, f.game_id.to_numpy())]
     m = games[["game_id"]].merge(f, on="game_id", how="left")
     a1 = (m.a1_home - m.a1_away).to_numpy()
     a3 = (m.a3_home - m.a3_away).to_numpy()
     lst = pd.read_pickle(PROCESSED_DIR / "avail_listed.pkl")
-    lst = lst[(lst.cutoff == AVAIL_CUTOFF) & lst.pidx.notna() & lst.g.notna()]
+    lst = lst[lst.pidx.notna() & lst.g.notna()]
+    lst = lst[lst.cutoff.to_numpy() == want(None, games.game_id.to_numpy()[lst.g.astype(int).to_numpy()])]
     pplay = {(int(r.g), int(r.side), int(r.pidx)): float(r.p_play) for r in lst.itertuples()}
     lost = (m.min_lost_home - m.min_lost_away).fillna(0).to_numpy()
     nout = (m.n_out_home - m.n_out_away).fillna(0).to_numpy()

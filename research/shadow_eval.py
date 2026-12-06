@@ -44,24 +44,21 @@ def book(books):
     return None
 
 
-def prices():
-    rows = {}
+def snapshots():
+    """One row per logger snapshot: game, time taken, the price then, the book's open and close, ESPN BPI."""
+    rows = []
     for f in sorted(ODDS.glob("*.jsonl")):
         for line in f.read_text().splitlines():
             r = json.loads(line)
             b = book(r["books"])
             if not b:
                 continue
-            d = rows.setdefault(r["id"], {})
-            if "T-60" in r["cutoffs"]:
-                d["p_t60"] = fair(b["home"]["current"], b["away"]["current"])
-                if r.get("bpi_home") is not None:
-                    d["espn_bpi"] = r["bpi_home"]
-            if b["home"].get("open"):
-                d["p_open"] = fair(b["home"]["open"], b["away"]["open"])
-            if "T+180" in r["cutoffs"]:
-                d["p_close"] = fair(b["home"].get("close") or b["home"]["current"], b["away"].get("close") or b["away"]["current"])
-    return pd.DataFrame.from_dict(rows, orient="index").rename_axis("espn_id").reset_index()
+            h, a = b["home"], b["away"]
+            rows.append({"espn_id": r["id"], "taken": pd.Timestamp(r["taken_utc"]), "cutoffs": ",".join(r["cutoffs"]),
+                         "p_now": fair(h.get("current"), a.get("current")), "p_open": fair(h.get("open"), a.get("open")),
+                         "p_close": fair(h.get("close"), a.get("close")) if "T+180" in r["cutoffs"] else np.nan,
+                         "bpi": r.get("bpi_home")})
+    return pd.DataFrame(rows)
 
 
 def ll(y, p):
@@ -74,36 +71,55 @@ def main():
         print("no shadow predictions yet")
         return
     sh = pd.DataFrame([json.loads(l) for l in LOG.read_text().splitlines()])
-    sh = sh.sort_values("made_utc").drop_duplicates(["espn_id", "model"], keep="first")
-    wide = sh.pivot(index=["espn_id", "date", "home", "away"], columns="model", values="p_home").reset_index()
+    if "stage" not in sh:
+        sh["stage"] = "T-60"
+    sh = sh.sort_values("made_utc").drop_duplicates(["espn_id", "model", "stage"], keep="first")
+    sh["made"] = pd.to_datetime(sh.made_utc)
     live = pd.DataFrame(requests.get(SEASON, timeout=30).json()["live"]["games"])
     live = live.rename(columns={"d": "date", "h": "home", "a": "away", "hw": "home_win"})[["date", "home", "away", "home_win", "pm", "ps"]]
-    x = wide.merge(live, on=["date", "home", "away"], how="left").merge(prices(), on="espn_id", how="left")
-    x = x[x.home_win.notna()].copy()
+    sn = snapshots()
+    close = sn.dropna(subset=["p_close"]).groupby("espn_id").p_close.last()
+    opn = sn.dropna(subset=["p_open"]).groupby("espn_id").p_open.first()
+    # the market price when the prediction was made: the latest snapshot taken at most 5 minutes after it
+    def then(r):
+        g = sn[(sn.espn_id == r.espn_id) & (sn.taken <= r.made + pd.Timedelta(minutes=5))]
+        return pd.Series({"p_then": g.p_now.iloc[-1] if len(g) else np.nan, "bpi_then": g.bpi.iloc[-1] if len(g) else np.nan})
+    sh = pd.concat([sh.reset_index(drop=True), sh.reset_index(drop=True).apply(then, axis=1)], axis=1)
+    sh["p_close"], sh["p_open"] = sh.espn_id.map(close), sh.espn_id.map(opn)
+    x = sh.merge(live, on=["date", "home", "away"], how="left")
+    x = x[x.home_win.notna() & x.p_then.notna() & x.p_close.notna()].copy()
     if x.empty:
-        print(f"{len(wide)} games predicted, none finished yet")
+        print(f"{sh.espn_id.nunique()} games predicted, none finished with prices yet")
         return
-    y = x.home_win.astype(float).to_numpy()
-    models = [m for m in ("avg_prior", "hf_prior", "gru_prior", "hf_avail2", "gru_avail2", "pm", "ps", "espn_bpi", "p_open") if m in x]
-    print(f"{len(x)} finished games with a shadow prediction, {x.date.min()} to {x.date.max()}")
-    print("| model | n | log loss | market T-60 | open | close | model - T-60 | model - close | line moves toward model (T-60 to close) |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print(f"{x.espn_id.nunique()} finished games, {x.date.min()} to {x.date.max()}. Market 'then' = the book's price when the prediction was made.")
+    print("| stage | model | n | log loss | market then | open | close | ESPN BPI | model - then | model - close | line moves toward model |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     lg = lambda p: np.log(p / (1 - p))
-    for m in models:
-        s = x[m].notna() & x.p_t60.notna() & x.p_close.notna()
-        if s.sum() == 0:
-            continue
-        z = x[s]
-        yy = z.home_win.astype(float).to_numpy()
-        lm, lt, lc = ll(yy, z[m]), ll(yy, z.p_t60), ll(yy, z.p_close)
-        lo = ll(yy, z.p_open).mean() if z.p_open.notna().all() else np.nan
-        se = lambda v: v.std() / np.sqrt(len(v))
-        mv = lg(z.p_close) - lg(z.p_t60)
-        tw = np.sign(lg(z[m]) - lg(z.p_t60))
-        k = mv.abs() > 0.02
-        toward = (np.sign(mv[k]) == tw[k]).mean() if k.sum() else np.nan
-        print(f"| {m} | {s.sum()} | {lm.mean():.4f} | {lt.mean():.4f} | {lo:.4f} | {lc.mean():.4f} | {(lm - lt).mean():+.4f} ({se(lm - lt):.4f}) | "
-              f"{(lm - lc).mean():+.4f} ({se(lm - lc):.4f}) | {toward:.0%} of {k.sum()} |")
+    order = ["avg_prior", "gru_prior", "hf_prior", "gru_avail2", "hf_avail2"]
+    for stage in ["early", "T-180", "T-60", "late"]:
+        for m in order:
+            z = x[(x.stage == stage) & (x.model == m)]
+            if z.empty:
+                continue
+            y = z.home_win.astype(float).to_numpy()
+            lm, lt, lc = ll(y, z.p_home), ll(y, z.p_then), ll(y, z.p_close)
+            lo = ll(y, z.p_open).mean() if z.p_open.notna().all() else np.nan
+            lb = ll(y, z.bpi_then).mean() if z.bpi_then.notna().all() else np.nan
+            se = lambda v: v.std() / np.sqrt(len(v)) if len(v) > 1 else np.nan
+            mv = lg(z.p_close) - lg(z.p_then)
+            tw = np.sign(lg(z.p_home) - lg(z.p_then))
+            k = (mv.abs() > 0.02).to_numpy()
+            toward = (np.sign(mv[k]) == tw[k]).mean() if k.sum() else np.nan
+            print(f"| {stage} | {m} | {len(z)} | {lm.mean():.4f} | {lt.mean():.4f} | {lo:.4f} | {lc.mean():.4f} | {lb:.4f} | "
+                  f"{(lm - lt).mean():+.4f} ({se(lm - lt):.4f}) | {(lm - lc).mean():+.4f} ({se(lm - lc):.4f}) | {toward:.0%} of {k.sum()} |")
+    # live models for the same games (their final pre-game prediction), against the T-60 stage's market price
+    z = x[(x.stage == "T-60") & (x.model == "avg_prior")]
+    for m in ("pm", "ps"):
+        zz = z[z[m].notna()]
+        if len(zz):
+            y = zz.home_win.astype(float).to_numpy()
+            print(f"| live | {m} | {len(zz)} | {ll(y, zz[m]).mean():.4f} | {ll(y, zz.p_then).mean():.4f} | | {ll(y, zz.p_close).mean():.4f} | | "
+                  f"{(ll(y, zz[m]) - ll(y, zz.p_then)).mean():+.4f} | {(ll(y, zz[m]) - ll(y, zz.p_close)).mean():+.4f} | |")
 
 
 if __name__ == "__main__":
