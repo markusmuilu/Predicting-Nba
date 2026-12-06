@@ -7,17 +7,18 @@ ESPN's history keeps only the open and the close, so the prices in between must 
 Every 10 minutes (cron), for each NBA game on ESPN's scoreboard for today and tomorrow (US dates), take a snapshot of
 every book's moneyline and spread (open, current, close) at each cutoff that has passed and not been taken yet:
 T-12h, T-6h, T-3h, T-90, T-60 (the shadow model's prediction time), T-30, T-15, and T+3h (the close, filled in by
-then), and ESPN's BPI Matchup Predictor (its own model) at the same moments. A cutoff may be taken up to 3 hours late, never early. Output: one JSON line per snapshot in
+then), ESPN's BPI Matchup Predictor (its own model) and Veikkaus's winner odds (public OpenBet API, no login) at the same moments. A cutoff may be taken up to 3 hours late, never early. Output: one JSON line per snapshot in
 ~/.local/share/nba-espn-odds/<YYYY-MM>.jsonl, with state in state.json so nothing is duplicated after a restart.
 Telegram note only when a run fails three times in a row.
 """
-import datetime as dt, json, pathlib, subprocess, time, urllib.request
+import datetime as dt, gzip, json, pathlib, subprocess, time, urllib.request
 
 SUM = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
 SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={}"
 OD = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba/events/{0}/competitions/{0}/odds"
 OUT = pathlib.Path.home() / ".local/share/nba-espn-odds"
 NOTIFY = str(pathlib.Path.home() / "claude-runner/notify.sh")
+VK = "https://vedot-icasino.veikkaus.fi/api/openbet/content/event-list?{}&channel=I&lang=fi-FI"
 CUTOFFS = {"T-720": -720, "T-360": -360, "T-180": -180, "T-90": -90, "T-60": -60, "T-30": -30, "T-15": -15, "T+180": 180}
 LATE = 180
 
@@ -25,7 +26,32 @@ LATE = 180
 def get(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read())
+        body = r.read()
+    if body[:2] == b"\x1f\x8b":      # Veikkaus answers gzipped even unasked
+        body = gzip.decompress(body)
+    return json.loads(body)
+
+
+def vk_events():
+    """Veikkaus (OpenBet, public, no login): upcoming NBA events (drilldown tag 425) keyed by (tip UTC, home nickname)."""
+    q = "drilldownTagIds=425&eventSortsIncluded=MTCH&excludeResultedEvents=true&excludeEventsWithNoMarkets=true"
+    ev = get(VK.format(q))["data"]["events"]
+    out = {}
+    for e in ev:
+        home = next((t["name"] for t in e.get("teams", []) if t.get("side") == "HOME"), e["name"].split(" v ")[0])
+        out[(e["startTime"][:16], home.split()[-1].lower())] = e["id"]
+    return out
+
+
+def vk_moneyline(event_id):
+    """Veikkaus decimal odds for the winner market incl. overtime (groupCode MONEY_LINE): (home, away)."""
+    q = f"eventIds={event_id}&eventSortsIncluded=MTCH&useMarketGroupCodeCombis=true&marketGroupCodeCombiId=50&includeChildMarkets=true"
+    ev = get(VK.format(q))["data"]["events"]
+    for m in (ev[0].get("markets") or []) if ev else []:
+        if m.get("groupCode") == "MONEY_LINE" and m.get("status") == "ACTIVE":
+            pr = {o["subType"]: (o.get("prices") or [{}])[0].get("decimal") for o in m.get("outcomes", [])}
+            return pr.get("H"), pr.get("A")
+    return None, None
 
 
 def side(o):
@@ -50,6 +76,7 @@ def main():
         for d in (us - dt.timedelta(days=1), us, us + dt.timedelta(days=1)):
             events += get(SB.format(f"{d:%Y%m%d}")).get("events", [])
         n = 0
+        vk = None
         for e in events:
             tip = dt.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
             mins = (now - tip).total_seconds() / 60
@@ -66,8 +93,18 @@ def main():
                 bpi = float(pr["homeTeam"]["gameProjection"]) / 100 if pr.get("homeTeam", {}).get("gameProjection") else None
             except Exception:
                 bpi = None
+            vk_home = vk_away = None
+            try:    # Veikkaus price at the same moment (bigger margin expected; for the Finnish comparison)
+                if vk is None:
+                    vk = vk_events()
+                hname = next(t["team"].get("displayName", "") for t in c["competitors"] if t["homeAway"] == "home")
+                vid = vk.get((tip.strftime("%Y-%m-%dT%H:%M"), hname.split()[-1].lower()))
+                if vid:
+                    vk_home, vk_away = vk_moneyline(vid)
+            except Exception:
+                vk = vk or {}
             rec = {"taken_utc": now.isoformat(timespec="seconds"), "cutoffs": due, "minutes_from_tip": round(mins, 1), "id": e["id"],
-                   "tip_utc": e["date"], "home": teams.get("home"), "away": teams.get("away"), "status": c.get("status", {}).get("type", {}).get("name"), "bpi_home": bpi, "books": books}
+                   "tip_utc": e["date"], "home": teams.get("home"), "away": teams.get("away"), "status": c.get("status", {}).get("type", {}).get("name"), "bpi_home": bpi, "veikkaus": {"home": vk_home, "away": vk_away}, "books": books}
             with open(OUT / f"{now:%Y-%m}.jsonl", "a") as f:
                 f.write(json.dumps(rec) + "\n")
             st["done"].setdefault(e["id"], []).extend(due)
