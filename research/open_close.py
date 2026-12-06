@@ -42,10 +42,9 @@ def load():
     return d
 
 
-def main():
+def main(M="both_w12_pr_wide_avail2"):
     o = load()
     W = wide_table().reset_index()
-    M = "both_w12_pr_wide_avail2"
     x = W.merge(o, on=["date", "home", "away"], how="inner").dropna(subset=[M])
     print(f"{len(o)} ESPN games with open and close; matched to test predictions: {len(x)}; books: {x.book.value_counts().head(4).to_dict()}")
     y = x.home_win.to_numpy()
@@ -69,4 +68,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(*sys.argv[1:])
