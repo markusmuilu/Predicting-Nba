@@ -55,6 +55,8 @@ def prices():
             d = rows.setdefault(r["id"], {})
             if "T-60" in r["cutoffs"]:
                 d["p_t60"] = fair(b["home"]["current"], b["away"]["current"])
+                if r.get("bpi_home") is not None:
+                    d["espn_bpi"] = r["bpi_home"]
             if b["home"].get("open"):
                 d["p_open"] = fair(b["home"]["open"], b["away"]["open"])
             if "T+180" in r["cutoffs"]:
@@ -82,7 +84,7 @@ def main():
         print(f"{len(wide)} games predicted, none finished yet")
         return
     y = x.home_win.astype(float).to_numpy()
-    models = [m for m in ("hf_prior", "hf_avail2", "gru_prior", "avg_prior", "pm", "ps") if m in x]
+    models = [m for m in ("avg_prior", "hf_prior", "gru_prior", "hf_avail2", "gru_avail2", "pm", "ps", "espn_bpi", "p_open") if m in x]
     print(f"{len(x)} finished games with a shadow prediction, {x.date.min()} to {x.date.max()}")
     print("| model | n | log loss | market T-60 | open | close | model - T-60 | model - close | line moves toward model (T-60 to close) |")
     print("|---|---|---|---|---|---|---|---|---|")

@@ -7,12 +7,13 @@ ESPN's history keeps only the open and the close, so the prices in between must 
 Every 10 minutes (cron), for each NBA game on ESPN's scoreboard for today and tomorrow (US dates), take a snapshot of
 every book's moneyline and spread (open, current, close) at each cutoff that has passed and not been taken yet:
 T-12h, T-6h, T-3h, T-90, T-60 (the shadow model's prediction time), T-30, T-15, and T+3h (the close, filled in by
-then). A cutoff may be taken up to 3 hours late, never early. Output: one JSON line per snapshot in
+then), and ESPN's BPI Matchup Predictor (its own model) at the same moments. A cutoff may be taken up to 3 hours late, never early. Output: one JSON line per snapshot in
 ~/.local/share/nba-espn-odds/<YYYY-MM>.jsonl, with state in state.json so nothing is duplicated after a restart.
 Telegram note only when a run fails three times in a row.
 """
 import datetime as dt, json, pathlib, subprocess, time, urllib.request
 
+SUM = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={}"
 SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={}"
 OD = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba/events/{0}/competitions/{0}/odds"
 OUT = pathlib.Path.home() / ".local/share/nba-espn-odds"
@@ -60,8 +61,13 @@ def main():
             od = get(OD.format(e["id"]))
             books = [{"provider": it.get("provider", {}).get("name"), "spread": it.get("spread"),
                       "home": side(it.get("homeTeamOdds", {})), "away": side(it.get("awayTeamOdds", {}))} for it in od.get("items", [])]
+            try:    # ESPN's own model (BPI Matchup Predictor), a second benchmark next to the book prices
+                pr = get(SUM.format(e["id"])).get("predictor") or {}
+                bpi = float(pr["homeTeam"]["gameProjection"]) / 100 if pr.get("homeTeam", {}).get("gameProjection") else None
+            except Exception:
+                bpi = None
             rec = {"taken_utc": now.isoformat(timespec="seconds"), "cutoffs": due, "minutes_from_tip": round(mins, 1), "id": e["id"],
-                   "tip_utc": e["date"], "home": teams.get("home"), "away": teams.get("away"), "status": c.get("status", {}).get("type", {}).get("name"), "books": books}
+                   "tip_utc": e["date"], "home": teams.get("home"), "away": teams.get("away"), "status": c.get("status", {}).get("type", {}).get("name"), "bpi_home": bpi, "books": books}
             with open(OUT / f"{now:%Y-%m}.jsonl", "a") as f:
                 f.write(json.dumps(rec) + "\n")
             st["done"].setdefault(e["id"], []).extend(due)
