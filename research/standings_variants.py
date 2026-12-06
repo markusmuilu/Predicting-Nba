@@ -20,9 +20,10 @@ from research.walkforward_report import boot_ci, ll
 EAST = {"ATL", "BOS", "BKN", "CHA", "CHI", "CLE", "DET", "IND", "MIA", "MIL", "NYK", "ORL", "PHI", "TOR", "WAS"}
 
 
-def standings_features(games):
+def standings_features(games, per_team=False):
     g = games.sort_values(["date", "game_id"]).reset_index(drop=True)
     rows = {}
+    team_rows = {}
     for season, sg in g.groupby("season", sort=False):
         teams = sorted(set(sg.home) | set(sg.away))
         total = {t: int(((sg.home == t) | (sg.away == t)).sum()) for t in teams}
@@ -31,6 +32,7 @@ def standings_features(games):
         for date, dg in sg.groupby("date", sort=True):
             conf = {c: [t for t in teams if (t in EAST) == c] for c in (True, False)}
             feats = {}
+            maxw_all, w10_all, lock_all = {}, {}, {}
             for c, ts in conf.items():
                 order = sorted(ts, key=lambda t: -w[t] / max(p[t], 1))
                 maxw = {t: w[t] + total[t] - p[t] for t in ts}
@@ -43,16 +45,24 @@ def standings_features(games):
                     gb10 = max(0.0, ((w[at(10)] - w[t]) - (p[at(10)] - w[at(10)] - (p[t] - w[t]))) / 2)
                     gb6 = max(0.0, ((w[at(6)] - w[t]) - (p[at(6)] - w[at(6)] - (p[t] - w[t]))) / 2)
                     late = max(0.0, p[t] / max(total[t], 1) - 0.75) * 4
+                    maxw_all[t], w10_all[t], lock_all[t] = maxw[t], w10, float(lock)
                     feats[t] = {"elim": late * elim, "lock": late * lock, "stakes": late * (not elim and not lock),
                                 "gb10": late * gb10 / 10, "gb6": late * gb6 / 10}
             for r in dg.itertuples():
                 rows[r.game_id] = {f"{k}_diff": feats[r.home][k] - feats[r.away][k] for k in feats[r.home]}
                 rows[r.game_id]["late"] = max(0.0, p[r.home] / max(total[r.home], 1) - 0.75) * 4
+                for t in (r.home, r.away):
+                    team_rows[(r.game_id, t)] = {"elim": float(maxw_all[t] < w10_all[t]), "lock": lock_all[t], "left": total[t] - p[t]}
             for r in dg.itertuples():
                 p[r.home] += 1; p[r.away] += 1
                 if r.home_win: w[r.home] += 1
                 else: w[r.away] += 1
-    return pd.DataFrame.from_dict(rows, orient="index").rename_axis("game_id").reset_index()
+    df = pd.DataFrame.from_dict(rows, orient="index").rename_axis("game_id").reset_index()
+    if per_team:
+        tr = pd.DataFrame.from_dict(team_rows, orient="index")
+        tr.index = pd.MultiIndex.from_tuples(tr.index, names=["game_id", "team"])
+        return df, tr.reset_index()
+    return df
 
 
 def main():
