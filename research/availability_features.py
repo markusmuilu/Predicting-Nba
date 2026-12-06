@@ -35,7 +35,7 @@ from research.config import PROCESSED_DIR, RESULTS_DIR, TEST_SEASON, VAL_SEASON
 from research.dl_data import load_all
 from research.player_ratings import usable_seasons
 
-CUTOFFS = (60, 30, 15)
+CUTOFFS = tuple(int(c) for c in __import__("os").environ.get("NBA_AVAIL_CUTOFFS", "60,30,15").split(","))   # minutes before tip; env adds earlier ones (e.g. the morning report)
 
 
 def main():

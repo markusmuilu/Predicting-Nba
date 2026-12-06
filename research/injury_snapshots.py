@@ -25,7 +25,7 @@ import pandas as pd
 from research.config import PROCESSED_DIR, RESULTS_DIR
 from research.injury_reports import split_status
 
-CUTOFFS = (60, 30, 15)
+CUTOFFS = tuple(int(c) for c in __import__("os").environ.get("NBA_AVAIL_CUTOFFS", "60,30,15").split(","))   # minutes before tip; env adds earlier ones (e.g. the morning report)
 
 
 def tip_times(df):

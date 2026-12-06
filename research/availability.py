@@ -37,7 +37,7 @@ from research.dl_data import KEY_SCALE, N_SEQ, gather, hand_features, load_all, 
 from research.injury_reports import team_abbreviations
 from research.player_ratings import usable_seasons
 
-CUTOFFS = (60, 30, 15)
+CUTOFFS = tuple(int(c) for c in __import__("os").environ.get("NBA_AVAIL_CUTOFFS", "60,30,15").split(","))   # minutes before tip; env adds earlier ones (e.g. the morning report)
 TRAIN = ["2019-20", "2020-21", "2021-22", "2022-23", "2023-24"]       # the first season with injury reports to the last training season
 LAMBDA_CAP = 1.5
 PRIOR_MINUTES = 12.0

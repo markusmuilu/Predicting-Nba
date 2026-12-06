@@ -190,10 +190,11 @@ def run_main(window, folds, seeds, name=None, distill=None):
 def availability_tables(games):
     """Per dl_games row: adjusted rating diffs (NaN without a report) and the listed players' P(plays) per slot."""
     f = pd.read_csv(PROCESSED_DIR / "avail_features.csv.gz", dtype={"game_id": str})
-    # NBA_AVAIL_TEST_CUTOFF (shadow model, late stage): the live season's games read a later report snapshot (T-15),
-    # every earlier season keeps T-60, so the training and validation inputs are unchanged.
+    # NBA_AVAIL_TEST_CUTOFF (shadow model, late stage; the morning-report test): the games of one season
+    # (NBA_AVAIL_TEST_SEASON, default the live season) read another report snapshot; every other season keeps T-60, so
+    # with one fold per run (--folds <that season>) the training and validation inputs are unchanged.
     late = os.environ.get("NBA_AVAIL_TEST_CUTOFF")
-    live_ids = set(games.game_id[games.season == "2026-27"]) if late else set()
+    live_ids = set(games.game_id[games.season == os.environ.get("NBA_AVAIL_TEST_SEASON", "2026-27")]) if late else set()
     want = lambda cut, gid: np.where(np.isin(gid, list(live_ids)), int(late), AVAIL_CUTOFF) if late else AVAIL_CUTOFF
     f = f[f.cutoff.to_numpy() == want(None, f.game_id.to_numpy())]
     m = games[["game_id"]].merge(f, on="game_id", how="left")

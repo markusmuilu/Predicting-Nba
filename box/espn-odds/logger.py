@@ -9,6 +9,7 @@ every book's moneyline and spread (open, current, close) at each cutoff that has
 T-12h, T-6h, T-3h, T-90, T-60 (the shadow model's prediction time), T-30, T-15, and T+3h (the close, filled in by
 then), ESPN's BPI Matchup Predictor (its own model) and Veikkaus's winner odds (public OpenBet API, no login) at the same moments. A cutoff may be taken up to 3 hours late, never early. Output: one JSON line per snapshot in
 ~/.local/share/nba-espn-odds/<YYYY-MM>.jsonl, with state in state.json so nothing is duplicated after a restart.
+ESPN's injury list is also kept every 10 minutes when it changes (injuries_<YYYY-MM>.jsonl).
 Telegram note only when a run fails three times in a row.
 """
 import datetime as dt, gzip, json, pathlib, subprocess, time, urllib.request
@@ -65,8 +66,36 @@ def side(o):
             "open_spread": ps(o.get("open")), "close_spread": ps(o.get("close"))}
 
 
+INJ = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries"
+
+
+def espn_injuries(now):
+    """ESPN's injury list (one call, every team), kept only when it changed: ESPN keeps no history, so this is the only
+    way to compare later whether ESPN or the official report (archived every 15 min) showed an Out first."""
+    import hashlib
+    d = get(INJ)
+    rows = []
+    for t in d.get("injuries", []):
+        for i in t.get("injuries", []):
+            a = i.get("athlete", {})
+            rows.append({"team": t.get("displayName"), "player": a.get("displayName"), "status": i.get("status"),
+                         "date": i.get("date"), "short": (i.get("shortComment") or "")[:200]})
+    rows.sort(key=lambda r: (r["team"] or "", r["player"] or ""))
+    h = hashlib.sha1(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+    hf = OUT / "injuries_last_hash.txt"
+    if hf.exists() and hf.read_text() == h:
+        return
+    with open(OUT / f"injuries_{now:%Y-%m}.jsonl", "a") as f:
+        f.write(json.dumps({"taken_utc": now.isoformat(timespec="seconds"), "rows": rows}) + "\n")
+    hf.write_text(h)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    try:
+        espn_injuries(dt.datetime.now(dt.timezone.utc))
+    except Exception:
+        pass
     sf = OUT / "state.json"
     st = json.loads(sf.read_text()) if sf.exists() else {"done": {}, "fails": 0}
     now = dt.datetime.now(dt.timezone.utc)
