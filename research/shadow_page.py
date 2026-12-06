@@ -64,6 +64,60 @@ def scoreboard(x):
             "&plusmn; is one standard error; under about 2 standard errors the gap is noise.</p>")
 
 
+def svg_line(xs, ys, lo, hi, w=900, h=220, pad=36, zero=True, xlab="", ylab=""):
+    """Small inline SVG: a line with a shaded band, optional zero line. xs, ys, lo, hi are equal-length sequences."""
+    allv = list(lo) + list(hi) + ([0] if zero else [])
+    y0, y1 = min(allv), max(allv)
+    y0, y1 = (y0 - .01, y1 + .01) if y1 - y0 < 1e-9 else (y0, y1)
+    x0, x1 = min(xs), max(xs) if max(xs) > min(xs) else min(xs) + 1
+    X = lambda v: pad + (v - x0) / (x1 - x0) * (w - 2 * pad)
+    Y = lambda v: h - pad - (v - y0) / (y1 - y0) * (h - 2 * pad)
+    band = " ".join(f"{X(a):.1f},{Y(b):.1f}" for a, b in zip(xs, hi)) + " " + \
+        " ".join(f"{X(a):.1f},{Y(b):.1f}" for a, b in zip(reversed(xs), reversed(list(lo))))
+    line = " ".join(f"{X(a):.1f},{Y(b):.1f}" for a, b in zip(xs, ys))
+    z = f'<line x1="{pad}" x2="{w - pad}" y1="{Y(0):.1f}" y2="{Y(0):.1f}" stroke="#999" stroke-dasharray="4 3"/>' if zero else ""
+    return (f'<svg viewBox="0 0 {w} {h}" width="100%" role="img"><polygon points="{band}" fill="#4a6fa5" opacity=".18"/>{z}'
+            f'<polyline points="{line}" fill="none" stroke="#4a6fa5" stroke-width="2"/>'
+            f'<text x="{pad}" y="14" font-size="12" fill="#888">{ylab}</text>'
+            f'<text x="{w - pad}" y="{h - 6}" font-size="12" fill="#888" text-anchor="end">{xlab}</text>'
+            f'<text x="4" y="{Y(y1) + 4:.1f}" font-size="11" fill="#888">{y1:+.3f}</text>'
+            f'<text x="4" y="{Y(y0) + 4:.1f}" font-size="11" fill="#888">{y0:+.3f}</text></svg>')
+
+
+def running(x, stage="T-60"):
+    """Cumulative mean of (model - market then) log loss over games in tip order, with a 2 SE band."""
+    z = x[(x.stage == stage) & (x.model == MAIN)].sort_values("tip_utc")
+    if len(z) < 10:
+        return f'<p class="note">The running chart appears after 10 finished games ({len(z)} so far).</p>'
+    y = z.home_win.astype(float).to_numpy()
+    d = ll(y, z.p_home) - ll(y, z.p_then)
+    n = np.arange(1, len(d) + 1)
+    m = np.cumsum(d) / n
+    sd = np.array([d[:k].std() if k > 1 else 0 for k in n])
+    se = sd / np.sqrt(n)
+    return (svg_line(n, m, m - 2 * se, m + 2 * se, xlab="games", ylab="model - market log loss, T-60 (below 0 = model better), band 2 SE")
+            + '<p class="note">Running mean over all finished games so far. While the band covers 0, the two are statistically level.</p>')
+
+
+def calibration(x, stage="T-60", min_games=150):
+    z = x[(x.stage == stage) & (x.model == MAIN)]
+    if len(z) < min_games:
+        return f'<p class="note">The calibration plot appears after {min_games} finished games ({len(z)} so far).</p>'
+    b = pd.cut(z.p_home, np.linspace(0, 1, 11))
+    g = z.assign(y=z.home_win.astype(float)).groupby(b, observed=True).agg(p=("p_home", "mean"), y=("y", "mean"), n=("y", "size"))
+    g = g[g.n >= 5]
+    se = np.sqrt(g.y * (1 - g.y) / g.n)
+    w, h, pad = 360, 360, 36
+    S = lambda v: pad + v * (w - 2 * pad)
+    T = lambda v: h - pad - v * (h - 2 * pad)
+    pts = "".join(f'<line x1="{S(p):.1f}" x2="{S(p):.1f}" y1="{T(max(0, y - 2 * e)):.1f}" y2="{T(min(1, y + 2 * e)):.1f}" stroke="#4a6fa5" opacity=".5"/>'
+                  f'<circle cx="{S(p):.1f}" cy="{T(y):.1f}" r="4" fill="#4a6fa5"/>' for p, y, e in zip(g.p, g.y, se))
+    return (f'<svg viewBox="0 0 {w} {h}" width="360" role="img"><line x1="{S(0)}" y1="{T(0)}" x2="{S(1)}" y2="{T(1)}" stroke="#999" stroke-dasharray="4 3"/>'
+            f'{pts}<text x="{w / 2}" y="{h - 6}" font-size="12" fill="#888" text-anchor="middle">predicted home win %</text>'
+            f'<text x="6" y="16" font-size="12" fill="#888">actual</text></svg>'
+            '<p class="note">T-60 predictions in 10 bins (5+ games each), with 2 SE bars. On the diagonal = calibrated.</p>')
+
+
 def games(sh):
     z = sh[sh.model == MAIN].copy()
     z["tip"] = pd.to_datetime(z.tip_utc)
@@ -90,7 +144,7 @@ def games(sh):
                         + "".join(cells) + f"<td>{res}</td></tr>")
         out.append(f"<h3>{date}</h3><table><tr><th>Game (Helsinki tip)</th>"
                    + "".join(f"<th>{n}</th>" for _, n in STAGES) + "<th>Won</th></tr>" + "".join(rows) + "</table>")
-    return "".join(out) + ("<p class='note'>Home win probability: model / DraftKings at the same moment (vig removed).</p>")
+    return "".join(out) + ("<p class='note'>Home win probability: model / market price at the same moment (margin removed).</p>")
 
 
 def main():
@@ -104,11 +158,13 @@ def main():
     page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shadow model vs market</title><style>{CSS}</style></head><body>
 <p class="banner">Private preview, tailnet only. Not published.</p>
-<h1>Shadow model vs the betting market</h1>
+<h1>Shadow model vs the market</h1>
 <p class="sub">Every prediction is logged before tip-off and scored against the market price at the same moment. Updated {now}.</p>
 <div class="note">Sample so far: {n} / {GOAL} games (the stopping point was fixed before the first result)</div>
 <div class="bar"><div style="width:{min(100, 100 * n / GOAL):.1f}%"></div></div>
 <h2>Scoreboard</h2>{scoreboard(x)}
+<h2>Over time</h2>{running(x) if x is not None and not x.empty else running(sh.iloc[:0].assign(home_win=[], p_then=[]))}
+<h2>Calibration</h2>{calibration(x) if x is not None and not x.empty else '<p class="note">After 150 finished games.</p>'}
 <h2>Predictions</h2>{games(sh)}
 <h2>Method</h2>
 <p class="note">The model averages two neural networks over each player's last 12 games: one on hand-built player features, one that
@@ -117,6 +173,9 @@ stages: the morning, 3 hours before, 60 minutes before (with the T-60 injury rep
 Market prices come from DraftKings via ESPN, with the bookmaker margin removed. Odds are only compared against, never fed
 to the model. In walk-forward backtests on five seasons (2021-22 to 2025-26) the model matched the opening line on log loss
 and stayed about 0.015 behind the closing line.</p>
+<p class="note"><b>Decision rule, fixed on 2026-12-06 before any result:</b> the verdict is read at 300 games at the T-60 stage,
+whatever it shows. "Level with the market" = the 2 SE band of the model-minus-market log loss covers 0. A 300-game sample can
+resolve gaps of about 0.02, not smaller.</p>
 </body></html>"""
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(page)
