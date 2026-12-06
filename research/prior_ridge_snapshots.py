@@ -19,7 +19,8 @@ from research.player_ratings import prepare, usable_seasons
 from sklearn.linear_model import Ridge
 
 LAM = 100.0
-OUT = ROOT / "data" / "processed_prior"
+ROLL = os.environ.get("PRIOR_ROLLING") == "1"     # SPM refitted each season from 2017-18 on (data before it only)
+OUT = ROOT / "data" / ("processed_prior_roll" if ROLL else "processed_prior")
 
 
 def main():
@@ -45,7 +46,11 @@ def main():
     low = early.groupby("PLAYER_ID").MIN.sum(); low = low[(low > 100) & (low < 1500)]
     repl = float(np.average(beta17[[idx[p] for p in low.index]], weights=low.to_numpy()))
     snaps, act = [], np.zeros(len(games))
-    prev = pr.run(games, rosters, box, n, spm.coef_, spm.intercept_, repl, set(), lam=LAM, snapshots=snaps, act=act)
+    rolling = pr.rolling_spm(games, plog, S3) if ROLL else None
+    if rolling:
+        for k, (c, i0, r) in rolling.items():
+            print(k, "PTS", round(c[0], 3), "FGA", round(c[1], 3), "FG3M", round(c[3], 3), "repl", round(r, 2))
+    prev = pr.run(games, rosters, box, n, spm.coef_, spm.intercept_, repl, set(), lam=LAM, snapshots=snaps, act=act, rolling=rolling)
     np.save(OUT / "snap_p3.npy", np.stack(snaps))
     rat = pd.read_csv(PROCESSED_DIR / "player_ratings.csv", dtype={"game_id": str})
     assert (rat.game_id.values == games.game_id.values).all(), "game order differs"

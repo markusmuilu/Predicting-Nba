@@ -34,7 +34,7 @@ def box_arrays(seasons, index):
     return out
 
 
-def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1000.0, refit_every=10, M0=500.0, snapshots=None, act=None):
+def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1000.0, refit_every=10, M0=500.0, snapshots=None, act=None, rolling=None):
     tracker = MinutesTracker(n)
     A = np.zeros((n + 1, n + 1)); b = np.zeros(n + 1); beta = np.zeros(n + 1)
     S = np.zeros((n, len(STATS))); M = np.zeros(n)
@@ -63,6 +63,8 @@ def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1
     for i, g in enumerate(games.itertuples(index=False)):
         if g.season != season_prev:
             S *= 0.7; M *= 0.7; season_prev = g.season
+            if rolling is not None and g.season in rolling:      # SPM refitted on data before this season only
+                coef, icpt, repl = rolling[g.season]
         ids_h, min_h = rosters[(g.game_id, g.home)]
         ids_a, min_a = rosters[(g.game_id, g.away)]
         if snapshots is not None:
@@ -98,6 +100,30 @@ def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1
 
 
 pid_of = None
+
+
+def rolling_spm(games, plog, S3, first_fit="2017-18", years=4):
+    """Per season from first_fit on: SPM fitted on the pure ridge snapshot at that season's first game, against
+    players' box rates over the previous `years` seasons (1,500+ minutes). Point-in-time: only earlier seasons."""
+    from sklearn.linear_model import Ridge as R
+    idx = {p: k for k, p in enumerate(pid_of)}
+    yr = plog.SEASON_ID.astype(str).str[-4:].astype(int)
+    out = {}
+    for season in sorted(games.season.unique()):
+        if season < first_fit:
+            continue
+        y0 = int(season[:4])
+        first = int(np.where(games.season == season)[0].min())
+        beta = np.asarray(S3[first])
+        w = plog[(yr < y0) & (yr >= y0 - years)]
+        agg = w.groupby("PLAYER_ID")[STATS + ["MIN"]].sum()
+        big = agg[agg.MIN >= 1500]
+        X = big[STATS].to_numpy() / big.MIN.to_numpy()[:, None] * 36
+        m = R(alpha=1.0).fit(X, beta[[idx[p] for p in big.index]], sample_weight=big.MIN.to_numpy())
+        low = agg.MIN[(agg.MIN > 100) & (agg.MIN < 1500)]
+        repl = float(np.average(beta[[idx[p] for p in low.index]], weights=low.to_numpy()))
+        out[season] = (m.coef_, m.intercept_, repl)
+    return out
 
 
 def main():
