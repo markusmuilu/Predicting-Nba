@@ -30,11 +30,16 @@ def get(url):
 
 
 def side(o):
+    """open / close / current each hold moneyLine, spread and pointSpread sub-objects (fixed 6 Dec: the first version
+    read the moneyline one level too high and stored None)."""
     def ml(x):
-        if not x:
-            return None
-        return x.get("american") or x.get("alternateDisplayValue")
-    return {"ml": o.get("moneyLine"), "open": ml(o.get("open")), "close": ml(o.get("close")), "current": ml(o.get("current"))}
+        m = (x or {}).get("moneyLine") or {}
+        return m.get("american") or m.get("alternateDisplayValue")
+    def ps(x):
+        m = (x or {}).get("pointSpread") or {}
+        return m.get("value")
+    return {"ml": o.get("moneyLine"), "open": ml(o.get("open")), "close": ml(o.get("close")), "current": ml(o.get("current")),
+            "open_spread": ps(o.get("open")), "close_spread": ps(o.get("close"))}
 
 
 def main():
