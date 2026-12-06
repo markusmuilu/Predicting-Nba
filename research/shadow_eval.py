@@ -47,7 +47,7 @@ def book(books):
 def snapshots():
     """One row per logger snapshot: game, time taken, the price then, the book's open and close, ESPN BPI."""
     rows = []
-    for f in sorted(ODDS.glob("*.jsonl")):
+    for f in sorted(ODDS.glob("20*.jsonl")):
         for line in f.read_text().splitlines():
             r = json.loads(line)
             b = book(r["books"])
@@ -94,10 +94,10 @@ def ll(y, p):
     return -(y * np.log(p) + (1 - y) * np.log(1 - p))
 
 
-def main():
+def build():
+    """(all shadow predictions with the market price then, the finished subset with results). None if no log yet."""
     if not LOG.exists():
-        print("no shadow predictions yet")
-        return
+        return None, None
     sh = pd.DataFrame([json.loads(l) for l in LOG.read_text().splitlines()])
     if "stage" not in sh:
         sh["stage"] = "T-60"
@@ -125,7 +125,14 @@ def main():
     sh = pd.concat([sh.reset_index(drop=True), sh.reset_index(drop=True).apply(then, axis=1)], axis=1)
     sh["p_close"], sh["p_open"] = sh.espn_id.map(close), sh.espn_id.map(opn)
     x = sh.merge(live, on=["date", "home", "away"], how="left")
-    x = x[x.home_win.notna() & x.p_then.notna() & x.p_close.notna()].copy()
+    return sh, x[x.home_win.notna() & x.p_then.notna() & x.p_close.notna()].copy()
+
+
+def main():
+    sh, x = build()
+    if sh is None:
+        print("no shadow predictions yet")
+        return
     if x.empty:
         print(f"{sh.espn_id.nunique()} games predicted, none finished with prices yet")
         return
