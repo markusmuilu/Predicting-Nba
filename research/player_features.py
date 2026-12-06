@@ -21,10 +21,12 @@ Output: data/processed/player_dataset.npz (arrays the model trains on) and
 data/processed/games.csv (one row per game, aligned with the arrays).
 """
 
+import os
+
 import numpy as np
 import pandas as pd
 
-from research.config import PROCESSED_DIR, SEASONS, TRAIN_SEASONS
+from research.config import LIVE_SEASON, PROCESSED_DIR, SEASONS, TRAIN_SEASONS
 from research.fetch import nba_game_log
 
 ROLL_N = 10        # "recent form" window, in player games
@@ -55,8 +57,17 @@ def load_games(seasons=None):
     g = g.rename(columns={"GAME_ID": "game_id", "GAME_DATE": "date",
                           "TEAM_ABBREVIATION_home": "home", "TEAM_ABBREVIATION_away": "away"})
     g["home_win"] = (g["WL"] == "W").astype(int)
-    return g[["game_id", "date", "season", "home", "away", "home_win", "PTS_home", "PTS_away"]] \
-        .sort_values(["date", "game_id"]).reset_index(drop=True)
+    g = g[["game_id", "date", "season", "home", "away", "home_win", "PTS_home", "PTS_away"]]
+    sched = os.environ.get("NBA_LIVE_SCHEDULE")
+    if sched and os.path.exists(sched):
+        # Shadow model: today's unplayed games appended as the last rows. Their result is a placeholder (home loss,
+        # 100-100); every engine computes a game's inputs from the games before it, so the placeholder only touches
+        # state after the last row, which nothing reads.
+        s = pd.read_csv(sched, dtype={"game_id": str})
+        played = set(zip(g.date, g.home))
+        s = s[[(d, h) not in played for d, h in zip(s.date, s.home)] & (s.date >= g.date.max())]
+        g = pd.concat([g, s.assign(season=LIVE_SEASON, home_win=0, PTS_home=100, PTS_away=100)[g.columns]], ignore_index=True)
+    return g.sort_values(["date", "game_id"]).reset_index(drop=True)
 
 
 def player_rows(seasons=None):
