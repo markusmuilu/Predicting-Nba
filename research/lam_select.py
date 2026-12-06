@@ -16,7 +16,10 @@ from research.walkforward import PARTS, TEST_SEASONS
 def main(fam):
     cands = {"10": f"{fam}_pl10", "30": f"{fam}_pl30", "100": f"{fam}_pri", "300": f"{fam}_pl300"}
     chosen = {}
-    for test in TEST_SEASONS:
+    folds = TEST_SEASONS + ["2026-27"]
+    for test in folds:
+        if not any((PARTS / f"{m}_{test}.csv").exists() for m in cands.values()):
+            continue
         best = None
         for lam, m in cands.items():
             f = PARTS / f"{m}_{test}.csv"
