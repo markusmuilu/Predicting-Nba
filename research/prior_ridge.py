@@ -34,7 +34,7 @@ def box_arrays(seasons, index):
     return out
 
 
-def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1000.0, refit_every=10, M0=500.0):
+def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1000.0, refit_every=10, M0=500.0, snapshots=None, act=None):
     tracker = MinutesTracker(n)
     A = np.zeros((n + 1, n + 1)); b = np.zeros(n + 1); beta = np.zeros(n + 1)
     S = np.zeros((n, len(STATS))); M = np.zeros(n)
@@ -65,6 +65,10 @@ def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1
             S *= 0.7; M *= 0.7; season_prev = g.season
         ids_h, min_h = rosters[(g.game_id, g.home)]
         ids_a, min_a = rosters[(g.game_id, g.away)]
+        if snapshots is not None:
+            snapshots.append(beta[1:].astype(np.float32).copy())
+        if act is not None:
+            act[i] = beta[0] + (weights(ids_h, tracker) * beta[ids_h + 1]).sum() - (weights(ids_a, tracker) * beta[ids_a + 1]).sum()
         ph, pa = last_roster.get(g.home), last_roster.get(g.away)
         if ph is not None and pa is not None:
             def val(ids):

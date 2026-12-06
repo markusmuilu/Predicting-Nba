@@ -58,7 +58,8 @@ MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w
           "both_w12_pr_wide_dist50", "hf_w12_pr_wide_dist50", "hf_w12_pr_wide_avail", "both_w12_pr_wide_avail", "logreg_w12_avail",
           "hf_w12_pr_wide_avail2", "both_w12_pr_wide_avail2", "logreg_w12_avail2",
           "hf_w12_pr_wide_outonly", "both_w12_pr_wide_outonly", "hf_w12_pr_wide_avail2_wm", "both_w12_pr_wide_avail2_wm",
-          "hf_w12_pr_wide_avail2_mg", "both_w12_pr_wide_avail2_mg"]
+          "hf_w12_pr_wide_avail2_mg", "both_w12_pr_wide_avail2_mg",
+          "hf_w12_pr_wide_avail2_pri", "both_w12_pr_wide_avail2_pri"]   # _pri: run with NBA_PROCESSED_DIR=data/processed_prior
 # outonly: what the live model already does (drop players listed Out before predicting), as the fair baseline for
 # availability: listed players with P(plays) < 0.5 get zero expected minutes, nothing else changes.
 # avail2 (added after the logreg screen in research/avail_variants.py): also minutes lost and players out
@@ -223,7 +224,7 @@ def apply_availability(D, extra=False, outonly=False):
 
 def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=False):
     from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
-    cfg = DL_CFG[name.replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
+    cfg = DL_CFG[name.replace("_pri", "").replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
     if name.endswith("_wm"):    # win AND margin: the margin head is extra supervision (career-session suggestion 6 Dec)
         cfg = dict(cfg, target="wm")
     if name.endswith("_mg"):    # margin only, p = Phi(margin / sigma) (ridge on the margin beat logreg by +0.0009, 4/5)
@@ -339,6 +340,9 @@ def main():
         run_logreg(12, folds, avail=True, extra=a.model.endswith("2"))
     elif a.model.endswith("_outonly"):
         run_dl(a.model, folds, seeds, outonly=True)
+    elif a.model.endswith("_avail2_pri"):
+        assert "processed_prior" in str(PROCESSED_DIR), "run _pri models with NBA_PROCESSED_DIR=data/processed_prior"
+        run_dl(a.model, folds, seeds, avail=True, extra=True)
     elif a.model.endswith("_avail2_wm") or a.model.endswith("_avail2_mg"):
         run_dl(a.model, folds, seeds, avail=True, extra=True)
     elif a.model.endswith("_avail") or a.model.endswith("_avail2"):
