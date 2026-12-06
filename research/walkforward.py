@@ -60,7 +60,8 @@ MODELS = ["main_w4", "main_w12", "hf_w12_pr_wide", "both_w12_pr_wide", "logreg_w
           "hf_w12_pr_wide_outonly", "both_w12_pr_wide_outonly", "hf_w12_pr_wide_avail2_wm", "both_w12_pr_wide_avail2_wm",
           "hf_w12_pr_wide_avail2_mg", "both_w12_pr_wide_avail2_mg",
           "hf_w12_pr_wide_avail2_pri", "both_w12_pr_wide_avail2_pri",
-          "hf_w12_pr_wide_avail2_prr", "both_w12_pr_wide_avail2_prr"]   # _prr: NBA_PROCESSED_DIR=data/processed_prior_roll (SPM refitted per season)   # _pri: run with NBA_PROCESSED_DIR=data/processed_prior
+          "hf_w12_pr_wide_avail2_prr", "both_w12_pr_wide_avail2_prr"] + \
+         [f"{m}_w12_pr_wide_avail2_pl{l}" for m in ("hf", "both") for l in (10, 30, 300)]   # _prr: NBA_PROCESSED_DIR=data/processed_prior_roll (SPM refitted per season)   # _pri: run with NBA_PROCESSED_DIR=data/processed_prior
 # outonly: what the live model already does (drop players listed Out before predicting), as the fair baseline for
 # availability: listed players with P(plays) < 0.5 get zero expected minutes, nothing else changes.
 # avail2 (added after the logreg screen in research/avail_variants.py): also minutes lost and players out
@@ -225,7 +226,8 @@ def apply_availability(D, extra=False, outonly=False):
 
 def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=False):
     from research.dl_train import DEVICE, Data, fit_temperature, predict, train_one
-    cfg = DL_CFG[name.replace("_prr", "").replace("_pri", "").replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
+    import re
+    cfg = DL_CFG[re.sub(r"_pl\d+$", "", name).replace("_prr", "").replace("_pri", "").replace("_mg", "").replace("_wm", "").replace("_dist50", "").replace("_avail2", "").replace("_avail", "").replace("_outonly", "")]
     if name.endswith("_wm"):    # win AND margin: the margin head is extra supervision (career-session suggestion 6 Dec)
         cfg = dict(cfg, target="wm")
     if name.endswith("_mg"):    # margin only, p = Phi(margin / sigma) (ridge on the margin beat logreg by +0.0009, 4/5)
@@ -341,8 +343,9 @@ def main():
         run_logreg(12, folds, avail=True, extra=a.model.endswith("2"))
     elif a.model.endswith("_outonly"):
         run_dl(a.model, folds, seeds, outonly=True)
-    elif a.model.endswith("_avail2_pri") or a.model.endswith("_avail2_prr"):
-        want = "processed_prior_roll" if a.model.endswith("_prr") else "processed_prior"
+    elif a.model.endswith("_avail2_pri") or a.model.endswith("_avail2_prr") or "_avail2_pl" in a.model:
+        # _plN: prior ridge with lam N, folder data/processed_prior_lN (lam 100 is _pri, folder processed_prior)
+        want = "processed_prior_roll" if a.model.endswith("_prr") else ("processed_prior" if a.model.endswith("_pri") else "processed_prior_l" + a.model.split("_pl")[-1])
         assert PROCESSED_DIR.name == want, f"run this model with NBA_PROCESSED_DIR=data/{want}"
         run_dl(a.model, folds, seeds, avail=True, extra=True)
     elif a.model.endswith("_avail2_wm") or a.model.endswith("_avail2_mg"):

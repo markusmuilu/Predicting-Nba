@@ -18,9 +18,9 @@ from research.fetch import nba_game_log
 from research.player_ratings import prepare, usable_seasons
 from sklearn.linear_model import Ridge
 
-LAM = 100.0
+LAM = float(os.environ.get("PRIOR_LAM", "100"))
 ROLL = os.environ.get("PRIOR_ROLLING") == "1"     # SPM refitted each season from 2017-18 on (data before it only)
-OUT = ROOT / "data" / ("processed_prior_roll" if ROLL else "processed_prior")
+OUT = ROOT / "data" / ("processed_prior_roll" if ROLL else ("processed_prior" if LAM == 100 else f"processed_prior_l{int(LAM)}"))
 
 
 def main():
