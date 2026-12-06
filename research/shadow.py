@@ -3,11 +3,13 @@ Shadow model on the box (set up 6 Dec 2026 at Markus's request): the research's 
 prediction for every NBA game about 50 minutes before tip-off, next to the live model, without publishing anything.
 Odds are never an input; the ESPN odds logger (box/espn-odds/logger.py) records the prices at the same moments.
 
-Models logged (both retrained at each slot, about a minute each, train window 12 seasons, validation 2025-26):
+Models logged (train window 12 seasons, validation 2025-26; each fold is trained once and its seed models saved in
+data/shadow/models, after which a slot only predicts; the GRU models are trained on the PC GPU and copied there):
   hf_prior   hand-feature network, player value from ridge shrunk to the box-score prior, lam 10 (the lam the
              validation season picked for 2026-27), T-60 official injury report as input
   hf_avail2  the same without the prior (for the like-for-like comparison)
-The GRU network of the best average is not here yet (it needs the GPU to train in time).
+  gru_prior / gru_avail2  the GRU (ratings) network, with and without the prior, once its weights are in place
+  avg_prior  logit average of hf_prior and gru_prior: the best model of the research (6 Dec)
 
 Two stages, both driven by `tick` (cron every 10 minutes):
   morning  once a day after 06:00 ET: refetch this season's box-score logs, read today's ESPN schedule, append the
@@ -41,7 +43,9 @@ PY = str(ROOT / ".venv/bin/python")
 ET = pytz.timezone("America/New_York")
 SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={}"
 ABBR = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS", "PHO": "PHX"}
-MODELS = {"hf_prior": ("hf_w12_pr_wide_avail2_pl10", PRIOR), "hf_avail2": ("hf_w12_pr_wide_avail2", BASE)}
+MODELS = {"hf_prior": ("hf_w12_pr_wide_avail2_pl10", PRIOR), "hf_avail2": ("hf_w12_pr_wide_avail2", BASE),
+          "gru_prior": ("both_w12_pr_wide_avail2_pl10", PRIOR), "gru_avail2": ("both_w12_pr_wide_avail2", BASE)}
+STORE = SH / "models"     # seed models trained once (GRU on the PC GPU), loaded at every slot: prediction only
 NOTIFY = str(Path.home() / "claude-runner/notify.sh")
 
 
@@ -51,7 +55,8 @@ def log(msg):
 
 def env(processed):
     e = dict(os.environ, NBA_LIVE_SEASON="1", NBA_PROCESSED_DIR=str(processed), NBA_RESULTS_DIR=str(RES),
-             NBA_LIVE_SCHEDULE=str(SCHED), PRIOR_OUT_PARENT=str(PRIOR_PARENT), PRIOR_LAM="10", OMP_NUM_THREADS="4")
+             NBA_LIVE_SCHEDULE=str(SCHED), PRIOR_OUT_PARENT=str(PRIOR_PARENT), PRIOR_LAM="10", OMP_NUM_THREADS="4",
+             NBA_MODEL_STORE=str(STORE))
     return e
 
 
@@ -143,6 +148,8 @@ def slot(due):
     sg = pd.read_csv(BASE / "injury_snapshot_games.csv")
     out = []
     for key, (model, folder) in MODELS.items():
+        if key.startswith("gru") and not (STORE / f"{model}_2026-27.pt").exists():
+            continue                  # trained on the PC; skipped until its weights are in data/shadow/models
         part = RES / "walkforward/parts" / f"{model}_2026-27.csv"
         part.unlink(missing_ok=True)
         run("research.walkforward", folder, model, "--folds", "2026-27", "--threads", "4")
@@ -152,6 +159,15 @@ def slot(due):
                 out.append({"made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "model": key,
                             "espn_id": str(g.espn_id), "date": g.date, "tip_utc": g.tip_utc, "home": g.home, "away": g.away,
                             "p_home": round(float(p.loc[g.game_id, "p_home"]), 4)})
+    # The best research model: logit average of the GRU and hand-feature networks, both with the prior.
+    import math
+    by = {}
+    for r in out:
+        by.setdefault(r["espn_id"], {})[r["model"]] = r
+    for gid, d in by.items():
+        if "hf_prior" in d and "gru_prior" in d:
+            z = sum(math.log(d[k]["p_home"] / (1 - d[k]["p_home"])) for k in ("hf_prior", "gru_prior")) / 2
+            out.append(dict(d["hf_prior"], model="avg_prior", p_home=round(1 / (1 + math.exp(-z)), 4)))
     av = pd.read_csv(PRIOR / "avail_features.csv.gz", dtype={"game_id": str})
     av = av[av.cutoff == 60].set_index("game_id")
     for r in out:

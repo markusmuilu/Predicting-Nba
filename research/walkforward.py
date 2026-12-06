@@ -34,6 +34,8 @@ folds whose part file already exists, so a crashed night can be resumed.
 
 import argparse
 import json
+import os
+from pathlib import Path
 import time
 
 import numpy as np
@@ -255,11 +257,27 @@ def run_dl(name, folds, seeds, distill=None, avail=False, extra=False, outonly=F
         else:
             D.set_fold(val_season, test)
         models, runs = [], []
-        for s in seeds:
-            model, ll, ep = train_one(D, cfg, s)
-            models.append(model)
-            runs.append({"seed": s, "val_log_loss": ll, "best_epoch": ep, "seconds": round(time.time() - t0)})
-            print(f"  {name} {test} seed {s}: val {ll:.4f} epoch {ep} ({round(time.time() - t0)} s)", flush=True)
+        # NBA_MODEL_STORE (shadow model): train a fold once, save the seed models, and later runs only predict. The
+        # training seasons end with the validation season, so new games of the test season never change the weights.
+        store = os.environ.get("NBA_MODEL_STORE")
+        sf = Path(store) / f"{name}_{test}.pt" if store else None
+        if sf is not None and sf.exists():
+            blob = torch.load(sf, map_location=DEVICE, weights_only=False)
+            models, runs = blob["models"], blob["runs"]
+            for mm in models:
+                mm.to(DEVICE)
+            print(f"  {name} {test}: {len(models)} saved seed models loaded from {sf}", flush=True)
+        else:
+            for s in seeds:
+                model, ll, ep = train_one(D, cfg, s)
+                models.append(model)
+                runs.append({"seed": s, "val_log_loss": ll, "best_epoch": ep, "seconds": round(time.time() - t0)})
+                print(f"  {name} {test} seed {s}: val {ll:.4f} epoch {ep} ({round(time.time() - t0)} s)", flush=True)
+            if sf is not None:
+                sf.parent.mkdir(parents=True, exist_ok=True)
+                torch.save({"models": [mm.cpu() for mm in models], "runs": runs}, sf)
+                for mm in models:
+                    mm.to(DEVICE)
         idx = np.where(D.val | D.test)[0]
         with torch.no_grad():
             logits = torch.stack([predict(mm, D, idx) for mm in models]).mean(0)
