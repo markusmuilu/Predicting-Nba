@@ -59,6 +59,8 @@ def load_all(seasons):
     plog = plog.sort_values(["pidx", "day", "GAME_ID"]).reset_index(drop=True)
 
     rosters = {(gid, team): grp["pidx"].to_numpy() for (gid, team), grp in plog.groupby(["GAME_ID", "TEAM_ABBREVIATION"])}
+    from research.player_features import fill_live_rosters
+    rosters = fill_live_rosters(games, rosters)
     ok = [(g.game_id, g.home) in rosters and (g.game_id, g.away) in rosters for g in games.itertuples()]
     return games[ok].reset_index(drop=True), plog, rosters
 

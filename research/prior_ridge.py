@@ -86,7 +86,8 @@ def run(games, rosters, box, n, coef, icpt, repl, out_set, lam=10.0, half_life=1
         batch.append((cols, vals, g.PTS_home - g.PTS_away))
         tracker.update(ids_h, min_h); tracker.update(ids_a, min_a)
         for ids, mins, key in ((ids_h, min_h, g.home), (ids_a, min_a, g.away)):
-            S[ids] += box[(g.game_id, key)]; M[ids] += mins
+            if (g.game_id, key) in box:     # today's unplayed games in the shadow model have no box score
+                S[ids] += box[(g.game_id, key)]; M[ids] += mins
         last_roster[g.home], last_roster[g.away] = ids_h, ids_a
         last_active[ids_h] = i; last_active[ids_a] = i
         if (i + 1) % refit_every == 0:

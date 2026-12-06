@@ -65,7 +65,7 @@ def load_games(seasons=None):
         # state after the last row, which nothing reads.
         s = pd.read_csv(sched, dtype={"game_id": str})
         played = set(zip(g.date, g.home))
-        s = s[[(d, h) not in played for d, h in zip(s.date, s.home)] & (s.date >= g.date.max())]
+        s = s[np.array([(d, h) not in played for d, h in zip(s.date, s.home)]) & (s.date >= g.date.max()).to_numpy()]
         g = pd.concat([g, s.assign(season=LIVE_SEASON, home_win=0, PTS_home=100, PTS_away=100)[g.columns]], ignore_index=True)
     return g.sort_values(["date", "game_id"]).reset_index(drop=True)
 
@@ -262,3 +262,16 @@ def _build_raw(roster_mode, games, players):
 if __name__ == "__main__":
     import sys
     build(sys.argv[1] if len(sys.argv) > 1 else "actual")
+
+
+def fill_live_rosters(games, rosters):
+    """Shadow model: today's unplayed games (ids 0022699xxx) have no box-score rows; give each side the roster of its
+    team's previous game, which is what the "previous" roster mode uses for them anyway."""
+    last = {}
+    for g in games.itertuples():
+        for team in (g.home, g.away):
+            if (g.game_id, team) not in rosters and str(g.game_id).startswith("0022699") and team in last:
+                rosters[(g.game_id, team)] = rosters[last[team]]
+            if (g.game_id, team) in rosters:
+                last[team] = (g.game_id, team)
+    return rosters

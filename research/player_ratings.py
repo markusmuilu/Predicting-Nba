@@ -68,6 +68,8 @@ def prepare(seasons=None):
     rosters = {}
     for (gid, team), grp in plog.groupby(["GAME_ID", "TEAM_ABBREVIATION"]):
         rosters[(gid, team)] = (grp["PLAYER_ID"].map(index).to_numpy(), grp["MIN"].to_numpy(float))
+    from research.player_features import fill_live_rosters
+    rosters = fill_live_rosters(games, rosters)
     # A game with no player rows for either side (one 2012-13 game) cannot be rated.
     has_both = [(g.game_id, g.home) in rosters and (g.game_id, g.away) in rosters for g in games.itertuples()]
     games = games[has_both].reset_index(drop=True)

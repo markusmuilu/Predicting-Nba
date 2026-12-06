@@ -85,6 +85,7 @@ def schedule(day):
 def morning():
     SH.mkdir(exist_ok=True)
     BASE.mkdir(parents=True, exist_ok=True)
+    PRIOR_PARENT.mkdir(parents=True, exist_ok=True)
     (RES).mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "research/results/ratings_chosen.json", RES / "ratings_chosen.json")
     day = today_et()

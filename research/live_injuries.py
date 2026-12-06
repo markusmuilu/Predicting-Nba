@@ -28,8 +28,9 @@ def main():
             if df is not None and not df.empty:
                 frames.append(df)
     new = pd.concat(frames, ignore_index=True)
-    old = pd.read_csv(HIST / "injury_reports.csv.gz", dtype={"time": str})
-    pd.concat([old, new], ignore_index=True).to_csv(PROCESSED_DIR / "injury_reports.csv.gz", index=False)
+    # Only the live season's reports go through injury_snapshots (all seasons at once needs more memory than the box
+    # has free); the historical snapshots are per game and unchanged, so they are appended from data/processed.
+    new.to_csv(PROCESSED_DIR / "injury_reports.csv.gz", index=False)
     print(f"parsed {len(files)} live-season files, {len(new):,} rows", flush=True)
 
     m = map_players(new[["date", "team", "player"]].drop_duplicates(), team_abbreviations())
@@ -39,6 +40,9 @@ def main():
 
     from research import availability, availability_features, injury_snapshots
     injury_snapshots.main()
+    for f, kw in (("injury_snapshot_games.csv", {}), ("injury_snapshots.csv.gz", {"dtype": {"matchup": str}})):
+        cur = pd.read_csv(PROCESSED_DIR / f, **kw)
+        pd.concat([pd.read_csv(HIST / f, **kw), cur], ignore_index=True).to_csv(PROCESSED_DIR / f, index=False)
     availability.main()
     availability_features.main()
 
