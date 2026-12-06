@@ -19,6 +19,11 @@ PROCESSED_DIR = Path(os.environ.get("NBA_PROCESSED_DIR", ROOT / "data" / "proces
 RESULTS_DIR = Path(os.environ.get("NBA_RESULTS_DIR", ROOT / "research" / "results"))
 
 SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
+# NBA_LIVE_SEASON=1 adds the season in progress (shadow model and the out-of-sample check on 2026-27). Use it only with
+# its own NBA_PROCESSED_DIR, so the research folders stay as they were.
+LIVE_SEASON = "2026-27"
+if os.environ.get("NBA_LIVE_SEASON") == "1":
+    SEASONS = SEASONS + [LIVE_SEASON]
 
 # Fixed chronological split. Every model is trained, tuned and scored on these.
 TRAIN_SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24"]

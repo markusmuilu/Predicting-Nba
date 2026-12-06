@@ -8,6 +8,7 @@ availability features are then rebuilt in that folder with
 and the networks run with the same env var under the model suffix _pri.
 """
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -20,7 +21,7 @@ from sklearn.linear_model import Ridge
 
 LAM = float(os.environ.get("PRIOR_LAM", "100"))
 ROLL = os.environ.get("PRIOR_ROLLING") == "1"     # SPM refitted each season from 2017-18 on (data before it only)
-OUT = ROOT / "data" / ("processed_prior_roll" if ROLL else ("processed_prior" if LAM == 100 else f"processed_prior_l{int(LAM)}"))
+OUT = Path(os.environ.get("PRIOR_OUT_PARENT", ROOT / "data")) / ("processed_prior_roll" if ROLL else ("processed_prior" if LAM == 100 else f"processed_prior_l{int(LAM)}"))
 
 
 def main():
