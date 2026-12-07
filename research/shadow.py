@@ -90,6 +90,27 @@ def schedule(day):
     return pd.DataFrame(rows)
 
 
+def box_missing(day):
+    """Yesterday's finished games (ESPN scoreboard) whose team or player box score is not yet in the fetched logs."""
+    prev = day - timedelta(days=1)
+    ev = requests.get(SB.format(f"{prev:%Y%m%d}"), timeout=30).json().get("events", [])
+    raw = ROOT / "data" / "raw"
+    T = pd.read_csv(raw / "nba_gamelog_T_2026-27.csv", dtype={"GAME_ID": str})
+    P = pd.read_csv(raw / "nba_gamelog_P_2026-27.csv", dtype={"GAME_ID": str}, usecols=["GAME_ID", "TEAM_ABBREVIATION"])
+    T = T[T.GAME_DATE.astype(str).str[:10] == prev.isoformat()]
+    miss = []
+    for e in ev:
+        c = e["competitions"][0]
+        if not c["status"]["type"].get("completed"):
+            continue
+        t = {x["homeAway"]: ABBR.get(x["team"]["abbreviation"], x["team"]["abbreviation"]) for x in c["competitors"]}
+        g = T[T.TEAM_ABBREVIATION.isin([t["home"], t["away"]])]
+        ok = len(g) == 2 and len(set(g.GAME_ID)) == 1 and (P.GAME_ID == g.GAME_ID.iloc[0]).sum() >= 16
+        if not ok:
+            miss.append(f"{t['away']}@{t['home']}")
+    return miss
+
+
 def morning():
     SH.mkdir(exist_ok=True)
     BASE.mkdir(parents=True, exist_ok=True)
@@ -104,7 +125,19 @@ def morning():
     for f in ("nba_gamelog_T_2026-27.csv", "nba_gamelog_P_2026-27.csv"):
         (raw / f).unlink(missing_ok=True)
     run("research.fetch_live_logs", BASE)
+    # Last night's box scores must be in before predicting: retry (every tick) until 10:00 ET, then go on and flag it.
+    miss = box_missing(day)
+    st = state()
+    if miss and datetime.now(ET).hour < 10:
+        log(f"morning {day}: box scores not in yet for {', '.join(miss)}; retrying")
+        return
+    if miss:
+        subprocess.run([NOTIFY, f"NBA shadow: eilisen box scoret puuttuvat yha klo 10 ET ({', '.join(miss)}). Ennustetaan ilman niita, merkitty lokiin."], check=False)
+    st["box_missing"] = miss
+    STATE.write_text(json.dumps(st))
     if s.empty:
+        st["morning"] = day.isoformat()
+        STATE.write_text(json.dumps(st))
         return
     for m in ("research.elo", "research.live_ratings"):
         run(m, BASE)
@@ -168,7 +201,8 @@ def slot(due, stage="T-60"):
             if g.game_id in p.index:
                 out.append({"made_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), "stage": stage, "model": key,
                             "espn_id": str(g.espn_id), "date": g.date, "tip_utc": g.tip_utc, "home": g.home, "away": g.away,
-                            "p_home": round(float(p.loc[g.game_id, "p_home"]), 4)})
+                            "p_home": round(float(p.loc[g.game_id, "p_home"]), 4),
+                            "box_missing": len(state().get("box_missing", []))})
     # The best research model: logit average of the GRU and hand-feature networks, both with the prior.
     import math
     by = {}
