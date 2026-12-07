@@ -62,6 +62,7 @@ h1,h2,h3,p{margin:0} a{color:inherit}
 .games .num{font-family:var(--mono);font-weight:500;white-space:nowrap}
 .games .mk{display:block;font-family:var(--body);color:var(--muted);font-size:13px}
 .live{font-size:12px;font-weight:700;color:var(--accent);margin-left:6px;text-transform:uppercase}
+.games .lv{background-clip:padding-box} .games th.lv{color:var(--accent)} .scoreboard .live-row th,.scoreboard .live-row td{color:var(--muted)}
 .games .tip{display:block;color:var(--muted);font-size:13px}
 .chart svg{display:block;overflow:visible;max-width:820px}
 .chart .band{fill:var(--accent);opacity:.16} .chart .line{stroke:var(--accent);stroke-width:2.2;fill:none;stroke-linejoin:round}
@@ -87,22 +88,27 @@ def scoreboard(x):
     if x is None or x.empty:
         return '<p class="empty">No finished games with prices yet. The first results come in the morning after the first night.</p>'
     rows = []
-    for st, name in STAGES:
-        z = x[(x.stage == st) & (x.model == MAIN)]
+    cand = [(name, x[(x.stage == st) & (x.model == MAIN)], "p_home", "") for st, name in STAGES]
+    t60 = x[(x.stage == "T-60") & (x.model == MAIN)]
+    cand += [(name, t60[t60[c].notna()], c, " class='live-row'") for c, name in
+             (("pm", "Live player model"), ("ps", "Live regression"))]
+    for name, z, col, cls in cand:
         if z.empty:
             continue
         y = z.home_win.astype(float).to_numpy()
-        lm, lt, lc = ll(y, z.p_home), ll(y, z.p_then), ll(y, z.p_close)
+        lm, lt, lc = ll(y, z[col]), ll(y, z.p_then), ll(y, z.p_close)
         d = lm - lt
         se = d.std() / np.sqrt(len(d)) if len(d) > 1 else np.nan
-        hit = ((z.p_home > .5) == (y == 1)).mean()
-        rows.append(f"<tr><th scope='row'>{name}<span class='sub'>{len(z)} games</span></th><td>{lm.mean():.3f}</td><td>{lt.mean():.3f}</td>"
+        hit = ((z[col] > .5) == (y == 1)).mean()
+        sub = f"{len(z)} games" + (", made at T-75" if cls else "")
+        rows.append(f"<tr{cls}><th scope='row'>{name}<span class='sub'>{sub}</span></th><td>{lm.mean():.3f}</td><td>{lt.mean():.3f}</td>"
                     f"<td>{diff(d.mean())}<span class='sub'>&plusmn; {se:.3f} (1 SE)</span></td><td>{diff((lm - lc).mean())}<span class='sub'>close {lc.mean():.3f}</span></td>"
                     f"<td>{hit:.0%}</td></tr>")
     return ("<div class='scroll-x'><table class='scoreboard'><thead><tr><th>Stage</th><th>Model</th><th>Market then</th><th>Model - market</th>"
             "<th>Model - close</th><th>Winner picked</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
             "<p class='note'>Log loss, lower is better. A negative difference means the model beat the market price at that moment. "
-            "Under about two standard errors, a gap is noise.</p>")
+            "Under about two standard errors, a gap is noise. The two live models (the ones on the portfolio) are made 75 minutes "
+            "before tip and compared with the same T-60 market price as the shadow's T-60 stage.</p>")
 
 
 def svg_line(xs, ys, lo, hi, w=900, h=220, pad=36, zero=True, xlab="", ylab=""):
@@ -191,6 +197,33 @@ def market_now():
     return sn.dropna(subset=["p_now"]).sort_values("taken").groupby("espn_id").p_now.last() if len(sn) else pd.Series(dtype=float)
 
 
+_LIVE = None
+
+
+def live():
+    """(date, home, away) -> (pm, ps, stage) from the public season file the portfolio reads."""
+    global _LIVE
+    if _LIVE is None:
+        import requests
+        from research.shadow_eval import SEASON
+        try:
+            g = requests.get(SEASON, timeout=30).json()["live"]["games"]
+            _LIVE = {(r["d"], r["h"], r["a"]): (r.get("pm"), r.get("ps"), r.get("r")) for r in g}
+        except Exception:
+            _LIVE = {}
+    return _LIVE
+
+
+def live_cells(date, home, away):
+    pm, ps, r = live().get((str(date), home, away), (None, None, None))
+    tag = "<span class='mk'>early</span>" if r == "early" else ""
+    f = lambda v: f"<td class='num lv'>{pct(v)}{tag}</td>" if v is not None else "<td class='muted lv'>-</td>"
+    return f(pm) + f(ps)
+
+
+LIVE_TH = "<th class='lv'>Player</th><th class='lv'>Regression</th>"
+
+
 def upcoming(sh):
     g = slate()
     if g.empty:
@@ -219,12 +252,12 @@ def upcoming(sh):
         m = mk.get(r.espn_id, np.nan)
         live = " <span class='live'>live</span>" if r.state == "in" else ""
         rows.append(f"<tr><td><b>{html.escape(r.away)} @ {html.escape(r.home)}</b>{live}<span class='tip'>tip {hel(r.tip)} Helsinki</span></td>"
-                    + "".join(cells) + f"<td class='num'>{pct(m) if not pd.isna(m) else '-'}</td></tr>")
+                    + "".join(cells) + live_cells(r.us_date, r.home, r.away) + f"<td class='num'>{pct(m) if not pd.isna(m) else '-'}</td></tr>")
     out.append((day, rows))
     return "".join(f"<div class='scroll-x'><table class='games'><caption>{d}</caption><thead><tr><th>Game</th>"
-                   + "".join(f"<th>{n}</th>" for _, n in STAGES) + "<th>Market now</th></tr></thead><tbody>" + "".join(rw)
+                   + "".join(f"<th>{n}</th>" for _, n in STAGES) + LIVE_TH + "<th>Market now</th></tr></thead><tbody>" + "".join(rw)
                    + "</tbody></table></div>" for d, rw in out) + \
-        "<p class='note'>Home win probability. Each stage fills in when the model makes it; times are Helsinki; the morning stage runs at 13:00 Helsinki on the game's US date. Market now = the latest logged price, margin removed.</p>"
+        "<p class='note'>Home win probability. Each stage fills in when the model makes it; times are Helsinki; the morning stage runs at 13:00 Helsinki on the game's US date. Player and Regression = the two live models on the portfolio (made 75 minutes before tip; early until then). Market now = the latest logged price, margin removed.</p>"
 
 
 def games(sh):
@@ -254,10 +287,10 @@ def games(sh):
                 res = "home" if g.home_win.dropna().iloc[0] == 1 else "away"
             tip = r0.tip.tz_convert("Europe/Helsinki").strftime("%H:%M")
             rows.append(f"<tr><td><b>{html.escape(r0.away)} @ {html.escape(r0.home)}</b><span class='tip'>tip {tip} Helsinki</span></td>"
-                        + "".join(cells) + f"<td>{res}</td></tr>")
+                        + "".join(cells) + live_cells(date, r0.home, r0.away) + f"<td>{res}</td></tr>")
         out.append(f"<div class='scroll-x'><table class='games'><caption>{date}</caption><thead><tr><th>Game</th>"
-                   + "".join(f"<th>{n}</th>" for _, n in STAGES) + "<th>Won</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
-    return "".join(out) + ("<p class='note'>Home win probability from the model, with the market price at the same moment below it (bookmaker margin removed).</p>")
+                   + "".join(f"<th>{n}</th>" for _, n in STAGES) + LIVE_TH + "<th>Won</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
+    return "".join(out) + ("<p class='note'>Home win probability from the model, with the market price at the same moment below it (bookmaker margin removed). Player and Regression = the two live models, made 75 minutes before tip.</p>")
 
 
 def main():
