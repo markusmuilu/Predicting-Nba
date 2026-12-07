@@ -104,16 +104,19 @@ def scoreboard(x):
             continue
         y = z.home_win.astype(float).to_numpy()
         lm, lt, lc = ll(y, z[col]), ll(y, z.p_then), ll(y, z.p_close)
+        lo = ll(y, z.p_open) if z.p_open.notna().all() else np.full(len(z), np.nan)
         d = lm - lt
         se = d.std() / np.sqrt(len(d)) if len(d) > 1 else np.nan
         hit = ((z[col] > .5) == (y == 1)).mean()
         sub = f"{len(z)} games" + (", made at T-75" if cls else "")
         rows.append(f"<tr{cls}><th scope='row'>{name}<span class='sub'>{sub}</span></th><td>{lm.mean():.3f}</td><td>{lt.mean():.3f}</td>"
-                    f"<td>{diff(d.mean())}<span class='sub'>&plusmn; {se:.3f} (1 SE)</span></td><td>{diff((lm - lc).mean())}<span class='sub'>close {lc.mean():.3f}</span></td>"
+                    f"<td>{diff(d.mean())}<span class='sub'>&plusmn; {se:.3f} (1 SE)</span></td><td>{diff((lm - lo).mean())}<span class='sub'>open {lo.mean():.3f}</span></td><td>{diff((lm - lc).mean())}<span class='sub'>close {lc.mean():.3f}</span></td>"
                     f"<td>{hit:.0%}</td></tr>")
     return ("<div class='scroll-x'><table class='scoreboard'><thead><tr><th>Stage</th><th>Model</th><th>Market then</th><th>Model - market</th>"
-            "<th>Model - close</th><th>Winner picked</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
+            "<th>Model - open</th><th>Model - close</th><th>Winner picked</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
             "<p class='note'>Log loss, lower is better. A negative difference means the model beat the market price at that moment. "
+            "Open and close are the book's first and last price for the game: the open is earlier than every prediction (it favours the model), "
+            "the close is later (it favours the market); only the market-then column is a like-for-like test. "
             f"Every row uses the same {len(common)} games: those with a priced prediction at all four stages. Under about two standard errors, a gap is noise. The two live models (the ones on the portfolio) are made 75 minutes "
             "before tip and compared with the same T-60 market price as the shadow's T-60 stage.</p>")
 
