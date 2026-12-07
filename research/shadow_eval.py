@@ -115,6 +115,10 @@ def build():
 
     def then(r):
         g = sn[(sn.espn_id == r.espn_id) & (sn.taken <= r.made + pd.Timedelta(minutes=5))]
+        if g.p_now.isna().all() and r.stage == "early":
+            # no price logged yet at the morning run (the logger's first pre-game cutoff came later): take the next price
+            # within 4 hours; it knows a little more than the model did, so this favours the market
+            g = sn[(sn.espn_id == r.espn_id) & (sn.taken > r.made) & (sn.taken <= r.made + pd.Timedelta(hours=4))].head(1)
         last = lambda c: g[c].dropna().iloc[-1] if g[c].notna().any() else np.nan
         pp = np.nan
         if len(pin):

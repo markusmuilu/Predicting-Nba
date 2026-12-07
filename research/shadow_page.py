@@ -88,6 +88,13 @@ def scoreboard(x):
     if x is None or x.empty:
         return '<p class="empty">No finished games with prices yet. The first results come in the morning after the first night.</p>'
     rows = []
+    # one common set of games for every row: those with a priced prediction at all four stages
+    mx = x[x.model == MAIN]
+    full = mx.groupby("espn_id").stage.nunique()
+    common = set(full[full == len(STAGES)].index)
+    x = x[x.espn_id.isin(common)]
+    if x.empty:
+        return '<p class="empty">No game has a priced prediction at all four stages yet.</p>'
     cand = [(name, x[(x.stage == st) & (x.model == MAIN)], "p_home", "") for st, name in STAGES]
     t60 = x[(x.stage == "T-60") & (x.model == MAIN)]
     cand += [(name, t60[t60[c].notna()], c, " class='live-row'") for c, name in
@@ -107,7 +114,7 @@ def scoreboard(x):
     return ("<div class='scroll-x'><table class='scoreboard'><thead><tr><th>Stage</th><th>Model</th><th>Market then</th><th>Model - market</th>"
             "<th>Model - close</th><th>Winner picked</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
             "<p class='note'>Log loss, lower is better. A negative difference means the model beat the market price at that moment. "
-            "Under about two standard errors, a gap is noise. The two live models (the ones on the portfolio) are made 75 minutes "
+            f"Every row uses the same {len(common)} games: those with a priced prediction at all four stages. Under about two standard errors, a gap is noise. The two live models (the ones on the portfolio) are made 75 minutes "
             "before tip and compared with the same T-60 market price as the shadow's T-60 stage.</p>")
 
 
@@ -243,7 +250,9 @@ def upcoming(sh):
         for st, _ in STAGES:
             q = z[(z.espn_id == r.espn_id) & (z.stage == st)]
             if len(q):
-                cells.append(f"<td class='num'>{pct(q.p_home.iloc[0])}</td>")
+                pt = q.p_then.iloc[0]
+                mk_ = "" if pd.isna(pt) else f"<span class='mk'>market {pct(pt)}</span>"
+                cells.append(f"<td class='num'>{pct(q.p_home.iloc[0])}{mk_}</td>")
             elif r.state != "pre":
                 cells.append("<td class='muted'>-</td>")
             else:
@@ -299,7 +308,7 @@ def main():
         return
     if x is not None and not x.empty:
         sh = sh.merge(x[["espn_id", "stage", "model", "home_win"]], on=["espn_id", "stage", "model"], how="left")
-    n = 0 if x is None or x.empty else x[(x.model == MAIN) & (x.stage == "T-60")].espn_id.nunique()
+    n = 0 if x is None or x.empty else int((x[x.model == MAIN].groupby("espn_id").stage.nunique() == len(STAGES)).sum())
     now = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
     sec = lambda title, note, body, cls="": (f'<section class="row {cls}"><div class="wrap row-grid"><div class="row-head"><h2>{title}</h2>'
                                             f'<p class="row-note">{note}</p></div><div class="row-body">{body}</div></div></section>')
@@ -309,7 +318,8 @@ def main():
 player features, one that also runs a GRU (gated recurrent unit) over the game sequence. Both are combined with a box-score prior and
 the official NBA injury report. It is trained on past seasons only and predicts each game at four stages: the morning, 3 hours before,
 60 minutes before (with the T-60 injury report) and 15 minutes before tip.</p>
-<p>The market price is DraftKings' moneyline via ESPN, with the bookmaker margin removed. Odds are only compared against, never fed
+<p>The market price is DraftKings' moneyline via ESPN, with the bookmaker margin removed, taken at the moment each prediction is made. (Until 2026-12-08 the morning stage
+had no price logged at its own minute and uses the next one, up to 4 hours later, which favours the market.) Odds are only compared against, never fed
 to the model. In walk-forward backtests on five seasons (2021-22 to 2025-26) the model matched the opening line on log loss and stayed
 about 0.015 behind the closing line.</p>
 <p><b>Decision rule, fixed on 2026-12-06 before any result:</b> the verdict is read at 300 games at the T-60 stage, whatever it shows.

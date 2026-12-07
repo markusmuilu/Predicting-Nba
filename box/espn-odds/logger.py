@@ -90,6 +90,14 @@ def espn_injuries(now):
     hf.write_text(h)
 
 
+def am_due(now, tip, done):
+    """'AM': one snapshot of the coming games at 06:00-06:20 New York time, the minute the shadow model makes its morning
+    prediction (06:00 ET plus its run time), so the morning stage has a market price from the same moment."""
+    from zoneinfo import ZoneInfo
+    et = now.astimezone(ZoneInfo("America/New_York"))
+    return "AM" not in done and et.hour == 6 and et.minute < 20 and dt.timedelta(0) < tip - now < dt.timedelta(hours=30)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     try:
@@ -110,7 +118,8 @@ def main():
             tip = dt.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
             mins = (now - tip).total_seconds() / 60
             # T+180 (the book's close) stays due for a day, so a box outage only delays it; pre-game cutoffs are not back-filled
-            due = [k for k, off in CUTOFFS.items() if off <= mins <= off + (1440 if k == "T+180" else LATE) and k not in st["done"].get(e["id"], [])]
+            due = ["AM"] if am_due(now, tip, st["done"].get(e["id"], [])) else []
+            due += [k for k, off in CUTOFFS.items() if off <= mins <= off + (1440 if k == "T+180" else LATE) and k not in st["done"].get(e["id"], [])]
             if not due:
                 continue
             c = e["competitions"][0]
