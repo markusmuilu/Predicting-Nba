@@ -296,9 +296,9 @@ about 0.02, not smaller.</p></div>"""
 <div class="progress-bar"><span style="width:{min(100, 100 * n / GOAL):.1f}%"></span></div></div>
 <p class="stack-line">Updated {now} Helsinki time</p>
 </div></header>
+{sec("Scoreboard", "Model against the market price when the prediction was made.", scoreboard(x))}
 {sec("Upcoming games", "Tonight and tomorrow night. Predictions appear at each stage.", upcoming(sh))}
 {sec("Previous games", "The last seven days, newest first.", games(sh), "field-sky")}
-{sec("Scoreboard", "Model against the market price when the prediction was made.", scoreboard(x))}
 {sec("Over time", "Running gap at T-60, with a two-standard-error band.", over)}
 {sec("Calibration", "Do 70% predictions win 70% of the time?", cal)}
 {sec("How it works", "Model, data and the rule for reading the result.", method, "field-navy")}
