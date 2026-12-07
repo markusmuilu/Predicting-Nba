@@ -61,6 +61,7 @@ h1,h2,h3,p{margin:0} a{color:inherit}
 .games tbody td:last-child{border-radius:0 6px 6px 0}
 .games .num{font-family:var(--mono);font-weight:500;white-space:nowrap}
 .games .mk{display:block;font-family:var(--body);color:var(--muted);font-size:13px}
+.live{font-size:12px;font-weight:700;color:var(--accent);margin-left:6px;text-transform:uppercase}
 .games .tip{display:block;color:var(--muted);font-size:13px}
 .chart svg{display:block;overflow:visible;max-width:820px}
 .chart .band{fill:var(--accent);opacity:.16} .chart .line{stroke:var(--accent);stroke-width:2.2;fill:none;stroke-linejoin:round}
@@ -158,9 +159,81 @@ def calibration(x, stage="T-60", min_games=150):
             '<p class="note">T-60 predictions in 10 bins (5+ games each), with 2 SE bars. On the diagonal = calibrated.</p>')
 
 
+SB = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates={}"
+LEAD = {"T-180": 180, "T-60": 50, "late": 15}   # minutes before tip each stage is made (shadow.STAGES)
+ABBR = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS", "PHO": "PHX"}
+
+
+def slate():
+    """Games on ESPN's scoreboard for today and tomorrow (US dates) that have not finished."""
+    import requests
+    now = pd.Timestamp.now(tz="UTC")
+    us = (now - pd.Timedelta(hours=6)).date()
+    rows = []
+    for d in (us, us + pd.Timedelta(days=1)):
+        try:
+            ev = requests.get(SB.format(f"{d:%Y%m%d}"), timeout=20).json().get("events", [])
+        except Exception:
+            continue
+        for e in ev:
+            c = e["competitions"][0]
+            if c["status"]["type"].get("completed"):
+                continue
+            t = {x["homeAway"]: ABBR.get(x["team"]["abbreviation"], x["team"]["abbreviation"]) for x in c["competitors"]}
+            rows.append({"us_date": d, "espn_id": e["id"], "tip": pd.Timestamp(e["date"]), "home": t["home"], "away": t["away"],
+                         "state": c["status"]["type"].get("state")})
+    return pd.DataFrame(rows)
+
+
+def market_now():
+    from research.shadow_eval import snapshots
+    sn = snapshots()
+    return sn.dropna(subset=["p_now"]).sort_values("taken").groupby("espn_id").p_now.last() if len(sn) else pd.Series(dtype=float)
+
+
+def upcoming(sh):
+    g = slate()
+    if g.empty:
+        return '<p class="empty">No games scheduled today or tomorrow.</p>'
+    z = sh[sh.model == MAIN]
+    mk = market_now()
+    hel = lambda t: t.tz_convert("Europe/Helsinki").strftime("%H:%M")
+    out, rows, day = [], [], None
+    first = g.us_date.min()
+    for r in g.sort_values("tip").itertuples():
+        d = ("Tonight" if r.us_date == first else "Tomorrow night") + f" <span class='muted'>(US {r.us_date:%a %d %b})</span>"
+        if d != day:
+            if rows:
+                out.append((day, rows))
+            day, rows = d, []
+        cells = []
+        for st, _ in STAGES:
+            q = z[(z.espn_id == r.espn_id) & (z.stage == st)]
+            if len(q):
+                cells.append(f"<td class='num'>{pct(q.p_home.iloc[0])}</td>")
+            elif r.state != "pre":
+                cells.append("<td class='muted'>-</td>")
+            else:
+                when = "13:00" if st == "early" else hel(r.tip - pd.Timedelta(minutes=LEAD[st]))
+                cells.append(f"<td class='muted'>at {when}</td>")
+        m = mk.get(r.espn_id, np.nan)
+        live = " <span class='live'>live</span>" if r.state == "in" else ""
+        rows.append(f"<tr><td><b>{html.escape(r.away)} @ {html.escape(r.home)}</b>{live}<span class='tip'>tip {hel(r.tip)} Helsinki</span></td>"
+                    + "".join(cells) + f"<td class='num'>{pct(m) if not pd.isna(m) else '-'}</td></tr>")
+    out.append((day, rows))
+    return "".join(f"<div class='scroll-x'><table class='games'><caption>{d}</caption><thead><tr><th>Game</th>"
+                   + "".join(f"<th>{n}</th>" for _, n in STAGES) + "<th>Market now</th></tr></thead><tbody>" + "".join(rw)
+                   + "</tbody></table></div>" for d, rw in out) + \
+        "<p class='note'>Home win probability. Each stage fills in when the model makes it; times are Helsinki; the morning stage runs at 13:00 Helsinki on the game's US date. Market now = the latest logged price, margin removed.</p>"
+
+
 def games(sh):
     z = sh[sh.model == MAIN].copy()
     z["tip"] = pd.to_datetime(z.tip_utc)
+    z = z[z.tip < pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=3)]
+    if z.empty:
+        return '<p class="empty">No finished games yet.</p>'
+
     out = []
     for date in sorted(z.date.unique(), reverse=True)[:7]:
         d = z[z.date == date]
@@ -223,10 +296,11 @@ about 0.02, not smaller.</p></div>"""
 <div class="progress-bar"><span style="width:{min(100, 100 * n / GOAL):.1f}%"></span></div></div>
 <p class="stack-line">Updated {now} Helsinki time</p>
 </div></header>
+{sec("Upcoming games", "Tonight and tomorrow night. Predictions appear at each stage.", upcoming(sh))}
+{sec("Previous games", "The last seven days, newest first.", games(sh), "field-sky")}
 {sec("Scoreboard", "Model against the market price when the prediction was made.", scoreboard(x))}
 {sec("Over time", "Running gap at T-60, with a two-standard-error band.", over)}
 {sec("Calibration", "Do 70% predictions win 70% of the time?", cal)}
-{sec("Predictions", "The last seven days, newest first.", games(sh), "field-sky")}
 {sec("How it works", "Model, data and the rule for reading the result.", method, "field-navy")}
 </body></html>"""
     OUT.parent.mkdir(parents=True, exist_ok=True)
