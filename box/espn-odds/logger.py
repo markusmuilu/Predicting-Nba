@@ -109,7 +109,8 @@ def main():
         for e in events:
             tip = dt.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
             mins = (now - tip).total_seconds() / 60
-            due = [k for k, off in CUTOFFS.items() if off <= mins <= off + LATE and k not in st["done"].get(e["id"], [])]
+            # T+180 (the book's close) stays due for a day, so a box outage only delays it; pre-game cutoffs are not back-filled
+            due = [k for k, off in CUTOFFS.items() if off <= mins <= off + (1440 if k == "T+180" else LATE) and k not in st["done"].get(e["id"], [])]
             if not due:
                 continue
             c = e["competitions"][0]
