@@ -110,7 +110,7 @@ def main():
     try:
         us = (now - dt.timedelta(hours=6)).date()
         events = []
-        for d in (us - dt.timedelta(days=1), us, us + dt.timedelta(days=1)):
+        for d in [us + dt.timedelta(days=k) for k in (-1, 0, 1, 2, 3)]:   # +2, +3 only to catch when the line first appears
             events += get(SB.format(f"{d:%Y%m%d}")).get("events", [])
         n = 0
         vk = None
@@ -118,7 +118,11 @@ def main():
             tip = dt.datetime.fromisoformat(e["date"].replace("Z", "+00:00"))
             mins = (now - tip).total_seconds() / 60
             # T+180 (the book's close) stays due for a day, so a box outage only delays it; pre-game cutoffs are not back-filled
-            due = ["AM"] if am_due(now, tip, st["done"].get(e["id"], [])) else []
+            done = st["done"].get(e["id"], [])
+            due = ["AM"] if am_due(now, tip, done) else []
+            # FIRST: the first tick at which ESPN's scoreboard shows a line for the game (when the market opens)
+            if "FIRST" not in done and (e["competitions"][0].get("odds") or []) and mins < 0:
+                due.append("FIRST")
             due += [k for k, off in CUTOFFS.items() if off <= mins <= off + (1440 if k == "T+180" else LATE) and k not in st["done"].get(e["id"], [])]
             if not due:
                 continue
